@@ -149,6 +149,23 @@ class CloudProcess:
         write_json(path,value)
         return command_id
 
+    def workspace_live(self,value):
+        """Latest drag frame only; never grows the durable outbox."""
+        if self.directory is None:return False
+        try:write_json(self.directory/"live.json",value)
+        except OSError:return False
+        return True
+
+    def workspace_moves(self):
+        """Committed and ephemeral card deltas coalesced by the worker."""
+        if self.directory is None:return {}
+        try:
+            path=self.directory/"moves.json"
+            if path.stat().st_size>1024*1024:return {}
+            value=json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value,dict) else {}
+        except (OSError,ValueError):return {}
+
     def stop(self):
         if self.process is not None and self.process.poll() is None:
             try:

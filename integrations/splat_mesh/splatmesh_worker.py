@@ -4,7 +4,7 @@ Runs outside Blender, like worker.py, and emits the same schema-2 report so the
 existing client can consume it unchanged.
 
 Install the backend into the external Python first:
-    pip install "remi-splat-mesh @ git+https://github.com/shaderko/remi-splat-mesh@v0.1.3"
+    pip install -r integrations/splat_mesh/requirements-splatmesh.txt
 """
 import argparse
 import json
@@ -23,11 +23,7 @@ if str(ROOT) not in sys.path:
 from integrations.triposplat.splat_data import load as load_gaussian_archive
 
 BACKEND = "remi-adaptive-cpu-v1"
-REPOSITORY = "https://github.com/shaderko/remi-splat-mesh"
-INSTALL_HINT = (
-    'pip install "remi-splat-mesh @ '
-    f'git+{REPOSITORY}@v0.1.3"'
-)
+INSTALL_HINT = "pip install -r integrations/splat_mesh/requirements-splatmesh.txt"
 
 QUALITY = {
     "DENSE": {"resolution": 512, "level": 0.05},
@@ -68,9 +64,10 @@ def main():
 
         status(output, "Loading mesh backend")
         try:
+            import splatmesh
             from splatmesh import ExtractConfig, save_mesh_ply
             from splatmesh.topology import topology
-            from remi_adaptive import AdaptiveConfig, ThresholdConfig, reconstruct
+            from splatmesh.adaptive import AdaptiveConfig, ThresholdConfig, reconstruct
         except ModuleNotFoundError as exc:
             missing = getattr(exc, "name", "splatmesh")
             if missing == "splatmesh":
@@ -144,6 +141,7 @@ def main():
             "warnings": warnings,
             "elapsed_seconds": time.perf_counter() - started,
             "mesher": BACKEND,
+            "backend_version": splatmesh.__version__,
             "adaptive": metrics,
             "config": {
                 "resolution": config.resolution,

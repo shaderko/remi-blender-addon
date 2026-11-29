@@ -19,10 +19,10 @@ between source and target, as in the Generate → Create Mesh → Optimize workf
 
 ## Why view projection
 
-The reconstructed mesh carries vertex colors, but they are tied to mesh
-vertices and are lost or smeared by remeshing and decimation. A 2K texture has
-roughly four million samples. More importantly, the splat remains the original
-appearance source even after the mesh topology changes.
+The adaptive Create Mesh path is geometry only. Any vertex-colour transfer is
+tied to mesh vertices and is lost or smeared by remeshing and decimation. A 2K
+texture has roughly four million samples. More importantly, the splat remains
+the original appearance source even after the mesh topology changes.
 
 Projecting from the viewport camera is predictable:
 

@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as temporary:
     with patch.object(adapter,"current",return_value=value),patch.object(sync,"command",return_value="move-placeholder") as command:
         sync.collect(bpy.context)
     assert command.call_args.args[1]=="positions", "Moving a placeholder queued a nonexistent file upload"
-    assert command.call_args.kwargs["cards"]["pending"]==adapter.web_position([900,100])
+    assert command.call_args.kwargs["cards"]["pending"]=={**adapter.web_position([900,100]),"baseRevision":0}
     remote["uploadStatus"]="failed";value["revision"]=2;sync.apply(bpy.context,value)
     assert pending.state=="ERROR" and "Upload failed" in pending.status
     # A locally ready file wins over its own uploading announcement.

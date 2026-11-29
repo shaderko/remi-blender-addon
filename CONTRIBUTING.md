@@ -94,8 +94,15 @@ Run the architecture regression while iterating:
 Run the complete release gate before handing off a change:
 
 ```bash
-./scripts/release_check.sh "/Applications/Blender.app/Contents/MacOS/Blender"
+make test
 ```
+
+`make build` packages and validates the current host's extension in `dist/`.
+`make build-install` also installs and enables the ZIP in your Blender profile.
+These targets discover Blender on PATH or in standard macOS/Windows installation
+folders, and accept `BLENDER`, `PYTHON`, and `OUT_DIR` overrides. On macOS,
+Python defaults to `python3`. Run `make native` after native source changes; it uses
+`python3.13` by default (override with `NATIVE_PYTHON`).
 
 The release gate exercises registration, transactions, manual repair,
 Back/Redo, UV, baking, edit tools, Instant Meshes, archive construction, and a
@@ -135,6 +142,18 @@ py -3.13 -m pip install pybind11==2.13.6
 py -3.13 scripts/release.py native
 py -3.13 scripts/release.py check --blender "C:\Blender\blender.exe"
 ```
+
+With GNU Make installed, the equivalent commands are:
+
+```powershell
+make native NATIVE_PYTHON="C:/path/to/Python313/python.exe"
+make test PYTHON="C:/path/to/Python313/python.exe" BLENDER="C:/Blender/blender.exe"
+make build PYTHON="C:/path/to/Python313/python.exe" BLENDER="C:/Blender/blender.exe"
+make build-install PYTHON="C:/path/to/Python313/python.exe" BLENDER="C:/Blender/blender.exe"
+```
+
+Use native Windows Python from PowerShell or Git Bash, not WSL. The default
+Windows interpreter is `python`; Blender is discovered automatically.
 
 The release gate runs the source regressions, fetches the checksum-pinned
 Windows PyMeshLab wheel, builds `dist/remi-<version>-windows-x64.zip`, validates

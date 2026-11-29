@@ -57,6 +57,50 @@ class ProcessTests(unittest.TestCase):
             kill.assert_not_called()
 
 
+class BlenderDiscoveryTests(unittest.TestCase):
+    def test_explicit_path_with_spaces_takes_priority(self):
+        with tempfile.TemporaryDirectory(prefix="blender install ") as temporary:
+            executable = Path(temporary) / "blender.exe"
+            executable.touch()
+            with mock.patch.object(release.shutil, "which", return_value=None):
+                self.assertEqual(release.find_blender(str(executable)), str(executable.resolve()))
+
+    def test_path_takes_priority_over_applications(self):
+        with mock.patch.object(release.shutil, "which", return_value="/custom/blender"), \
+             mock.patch.object(release, "blender_candidates") as candidates:
+            self.assertEqual(release.find_blender(), "/custom/blender")
+            candidates.assert_not_called()
+
+    def test_missing_blender_explains_override(self):
+        with mock.patch.object(release.shutil, "which", return_value=None), \
+             mock.patch.object(release, "blender_candidates", return_value=iter(())):
+            with self.assertRaisesRegex(RuntimeError, "Set BLENDER="):
+                release.find_blender()
+
+    def test_macos_user_applications_are_searched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            executable = home / "Applications/Blender 5.3.app/Contents/MacOS/Blender"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            with mock.patch.object(release.platform, "system", return_value="Darwin"), \
+                 mock.patch.object(release.Path, "home", return_value=home):
+                self.assertIn(executable, list(release.blender_candidates()))
+
+    def test_windows_finds_newest_version_in_program_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for version in ("5.3", "5.10"):
+                executable = root / f"Blender Foundation/Blender {version}/blender.exe"
+                executable.parent.mkdir(parents=True)
+                executable.touch()
+            with mock.patch.object(release.platform, "system", return_value="Windows"), \
+                 mock.patch.dict(os.environ, {"ProgramFiles": str(root)}, clear=True), \
+                 mock.patch.object(release.shutil, "which", return_value=None):
+                self.assertEqual(release.find_blender(),
+                                 str(root / "Blender Foundation/Blender 5.10/blender.exe"))
+
+
 class PackagingTests(unittest.TestCase):
     def test_permission_descriptions_fit_blender_manifest_limits(self):
         for name, description in release.manifest().get("permissions", {}).items():
@@ -71,6 +115,7 @@ class PackagingTests(unittest.TestCase):
                 root = Path(temporary) / "source"
                 root.mkdir()
                 (root / "blender_manifest.toml").write_bytes((ROOT / "blender_manifest.toml").read_bytes())
+                (root / "Makefile").write_text("# developer commands\n")
                 (root / "wheels").mkdir()
                 (root / "wheels" / "lock.json").write_bytes((ROOT / "wheels" / "lock.json").read_bytes())
                 for directory, module in release.NATIVE_MODULES.items():
@@ -81,12 +126,6 @@ class PackagingTests(unittest.TestCase):
                     (native / "foreign.pyd").write_bytes(b"foreign")
                     (root / directory / "native").mkdir()
                     (root / directory / "native" / "build-cache").write_text("excluded")
-                adaptive = root / release.ADAPTIVE_DIRECTORY / "_native"
-                adaptive.mkdir(parents=True)
-                adaptive_name = {"windows-x64": "remi_adaptive.dll",
-                                 "macos-arm64": "libremi_adaptive.dylib",
-                                 "linux-x64": "libremi_adaptive.so"}[target]
-                (adaptive / adaptive_name).write_bytes(b"test adaptive binary")
                 wheel = root / "wheels" / release.wheel_spec(target)["filename"]
                 wheel.write_bytes(b"test target wheel")
                 (root / "wheels" / "foreign.whl").write_bytes(b"foreign")
@@ -108,7 +147,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(list(stage.rglob("build-cache")))
                 self.assertFalse((stage / "models").exists())
                 self.assertFalse((stage / "generations").exists())
-                self.assertTrue((stage / release.ADAPTIVE_DIRECTORY / "_native" / adaptive_name).is_file())
+                self.assertFalse((stage / "Makefile").exists())
                 self.assertTrue((stage / "integrations" / "triposplat" / "vendor" / "model.py").is_file())
                 missing = root / next(iter(release.NATIVE_MODULES)) / "_native"
                 next(missing.glob("*" + suffix)).unlink()

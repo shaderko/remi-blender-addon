@@ -8,8 +8,9 @@ Optimize.
 
 Create Mesh uses the external **remi-splat-mesh** backend to extract an opacity
 iso-surface from the anisotropic Gaussian field. **Dense** uses a 512³ field;
-**Fast** uses 256³. Both retain vertex colors without automatic simplification.
-The older silhouette/Spirula pipeline is no longer used.
+**Fast** uses 256³. The result is geometry only; appearance is projected later
+in the **Texture** workspace. The older silhouette/Spirula pipeline is no longer
+used.
 
 Both output files use Blender Z-up coordinates (the model's native frame).
 Remi bypasses upstream's default viewer-oriented, Y-down PLY transform, rather
@@ -196,10 +197,12 @@ python -m pip install -r integrations/splat_mesh/requirements-splatmesh.txt
 ```
 
 Use the requirements file inside the installed extension or the source checkout.
-It pins `remi-splat-mesh` and installs its NumPy/SciPy/scikit-image dependencies.
-The backend can run on CPU; compatible CUDA/PyTorch accelerates field building.
-No Spirula executable, Surface Tool Folder, or Install Surface Tool action is
-needed. Existing generation models are separate from this meshing backend.
+It pins the `remi-splat-mesh` v0.2.0 platform wheel and installs it plus
+NumPy/SciPy/scikit-image. The wheel contains the native adaptive mesher; no
+CUDA/PyTorch is required for Create Mesh. Building from source requires CMake and
+a C++17 compiler. No Spirula executable, Surface Tool Folder, or Install Surface
+Tool action is needed. Existing generation models are separate from this meshing
+backend.
 
 After generation, select the 3D card and click **Create Mesh**. The external
 worker creates a separate vertex-colored mesh card; neither asset is imported

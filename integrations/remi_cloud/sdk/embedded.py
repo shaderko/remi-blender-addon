@@ -288,6 +288,16 @@ class CloudSession:
         if not isinstance(value,dict): raise CloudError("Cloud returned an invalid API response.")
         return value
 
+    def send_board_move(self, cards):
+        """Best-effort live drag frame; failures never block the durable commit."""
+        from .errors import APIError, RemiError
+        try:self._live().send_board_move(cards)
+        except APIError as error:
+            if error.status==401:self.clear()
+            raise CloudError("Shared project access changed. Choose another project or sign in again.",code=error.code,status=error.status) from None
+        except (RemiError,TimeoutError):
+            raise CloudError("Project live updates were interrupted.",code="realtime_unavailable",retryable=True) from None
+
     def watch_board(self, *, timeout=86400, cancelled=lambda:False):
         from .errors import APIError, RemiError
         try:yield from self._live().watch_board(timeout=timeout,cancelled=cancelled)

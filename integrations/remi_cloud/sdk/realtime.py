@@ -107,7 +107,7 @@ class RealtimeSession:
                 with self._lock:
                     if value.get("type") in ("response", "subscribed"):
                         target = self._requests.get(value.get("id")) or self._subscriptions.get(value.get("id"))
-                    elif value.get("type") in ("job.updated", "board.changed"):
+                    elif value.get("type") in ("job.updated", "board.changed", "board.cards"):
                         target = self._subscriptions.get(value.get("subscription"))
                     else: raise ProtocolError("Unexpected realtime message.")
                     if target is not None:
@@ -148,6 +148,13 @@ class RealtimeSession:
         finally:
             with self._lock: self._requests.pop(request_id, None)
 
+    def send_board_move(self, cards):
+        """Fire-and-forget live drag frame. Durable commits still use HTTP PATCH."""
+        if not isinstance(cards, dict) or not 1 <= len(cards) <= 64:
+            raise ProtocolError("Invalid live board move.")
+        ws = self._connect()
+        self._send(ws, {"type": "board.move", "id": uuid4().hex, "cards": cards})
+
     def watch_job(self, job_id, *, timeout=1800, cancelled=lambda: False):
         yield from self._watch(identifier(job_id), timeout=timeout, cancelled=cancelled)
 
@@ -175,6 +182,13 @@ class RealtimeSession:
                     if value.get("type") == "response":
                         error = value.get("value", {}).get("error", {})
                         raise APIError("Live subscription was rejected.", code=error.get("code", "subscription_rejected"), status=value.get("status",503))
+                    if value.get("type") == "board.cards":
+                        if job_id:raise ProtocolError("Live board card belongs to a job subscription.")
+                        cards=value.get("cards")
+                        if not isinstance(cards,dict) or not 1<=len(cards)<=64:
+                            raise ProtocolError("Invalid live board cards.")
+                        yield value
+                        continue
                     sequence = value.get("cursor")
                     if not isinstance(sequence,str) or not re.fullmatch(r"0|[1-9][0-9]{0,18}",sequence):
                         raise ProtocolError("Invalid live event cursor.")

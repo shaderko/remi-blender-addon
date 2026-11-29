@@ -25,15 +25,22 @@ def card_id(value):
     return value
 
 
-def positions(cards):
+def positions(cards, *, write=False):
     if not isinstance(cards,dict) or len(cards)>5000:raise CloudError("Invalid saved board positions.")
+    allowed={"x","y","parent","baseRevision"} if write else {"x","y","parent","revision"}
     out={}
     for key,p in cards.items():
         card_id(key)
         if p is None:out[key]=None;continue
-        if not isinstance(p,dict) or set(p)-{"x","y","parent"}:raise CloudError("Invalid saved board positions.")
+        if not isinstance(p,dict) or set(p)-allowed:raise CloudError("Invalid saved board positions.")
         if any(type(p.get(k)) not in (int,float) or not math.isfinite(p[k]) or abs(p[k])>1e6 for k in ("x","y")):raise CloudError("Invalid saved board positions.")
+        if write and "baseRevision" in p and (type(p["baseRevision"]) is not int or not 0<=p["baseRevision"]<=2147483647):
+            raise CloudError("Invalid saved board revision.")
+        if not write and "revision" in p and (type(p["revision"]) is not int or not 1<=p["revision"]<=2147483647):
+            raise CloudError("Invalid saved board revision.")
         out[key]={"x":p["x"],"y":p["y"],**({"parent":card_id(p["parent"])} if "parent" in p else {})}
+        if write and "baseRevision" in p:out[key]["baseRevision"]=p["baseRevision"]
+        if not write and "revision" in p:out[key]["revision"]=p["revision"]
     return out
 
 
@@ -72,7 +79,7 @@ class WorkspaceClient:
         return value
 
     def patch(self,cards,*,only_missing=False):
-        return self.session.api("PATCH","/board/cards",payload={"cards":positions(cards),"onlyMissing":bool(only_missing)})
+        return self.session.api("PATCH","/board/cards",payload={"cards":positions(cards,write=True),"onlyMissing":bool(only_missing)})
 
     def upload(self,path,key):
         path=Path(path).resolve(strict=True)

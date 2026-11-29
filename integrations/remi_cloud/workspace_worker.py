@@ -108,6 +108,10 @@ class WorkspaceWorker:
         self.downloads=Downloads(self.download_file)
         self.publish_pending=False;self.last_published=0
         self.retry_downloads=threading.Event()
+        self.position_results={}
+        self.moves={"project_id":"default","revision":0,"cards":{},"moves":{}}
+        self.moves_lock=threading.Lock();self.moves_dirty=threading.Event()
+        self.moves_thread=None;self.live_thread=None
         for path in sorted(self.outbox.glob("*.error"))[-1000:]:
             try:self.errors[path.stem]=json.loads(path.read_text())
             except (OSError,ValueError):pass
@@ -115,6 +119,10 @@ class WorkspaceWorker:
     def start(self):
         self.thread=threading.Thread(target=self.run,daemon=True,name="remi-projects")
         self.thread.start()
+        self.moves_thread=threading.Thread(target=self.moves_loop,daemon=True,name="remi-board-deltas")
+        self.moves_thread.start()
+        self.live_thread=threading.Thread(target=self.live_loop,daemon=True,name="remi-board-live")
+        self.live_thread.start()
 
     def publish(self,*,heartbeat=False):
         if self.stopped.is_set():return
@@ -122,6 +130,7 @@ class WorkspaceWorker:
         value={"user_id":self.session.profile["user_id"] if self.session.profile else "", "base_url":self.session.base_url,
                "project_id":self.selected,"revision":self.revision,"ready":self.ready,
                "catalog":self.catalog,"snapshot":self.snapshot,"receipts":list(self.receipts)[-1000:],
+               "positions":self.position_results,
                "errors":self.errors,"uploads":self.uploads,"message":self.message,"updatedAt":time.time()}
         try:atomic_json(self.ipc/"workspace.json",value)
         except OSError:
@@ -129,13 +138,69 @@ class WorkspaceWorker:
             return
         self.publish_pending=False;self.last_published=time.monotonic()
 
+    def reset_moves(self):
+        with self.moves_lock:
+            self.moves={"project_id":self.selected,"revision":self.moves.get("revision",0)+1,
+                        "cards":{},"moves":{}}
+            self.moves_dirty.set()
+
+    def queue_delta(self,event):
+        cards=event.get("cards")
+        if not isinstance(cards,dict) or not cards:return
+        ephemeral=event.get("type")=="board.cards" or bool(event.get("ephemeral"))
+        with self.moves_lock:
+            bucket=self.moves["moves"] if ephemeral else self.moves["cards"]
+            for key,point in cards.items():
+                if not isinstance(key,str) or not 1<=len(key)<=100:continue
+                bucket[key]=point
+                if not ephemeral:self.moves["moves"].pop(key,None)
+            self.moves["project_id"]=self.selected
+            self.moves["revision"]=self.moves.get("revision",0)+1
+            self.moves_dirty.set()
+
+    def moves_loop(self):
+        """Publish the latest per-card deltas without rewriting the board snapshot."""
+        while not self.stopped.is_set():
+            self.stopped.wait(0.02)
+            if not self.moves_dirty.is_set():continue
+            self.moves_dirty.clear()
+            with self.moves_lock:
+                payload={"project_id":self.moves["project_id"],"revision":self.moves["revision"],
+                         "cards":dict(self.moves["cards"]),"moves":dict(self.moves["moves"])}
+            try:atomic_json(self.ipc/"moves.json",payload)
+            except OSError:pass
+
+    def live_loop(self):
+        """Send the latest drag frame; durable release still goes through the outbox."""
+        last_seq=None
+        while not self.stopped.is_set():
+            try:
+                path=self.ipc/"live.json"
+                value=json.loads(path.read_text())
+                if isinstance(value,dict) and value.get("seq")!=last_seq:
+                    last_seq=value.get("seq")
+                    cards=value.get("cards")
+                    if (value.get("project_id")==self.selected
+                            and isinstance(cards,dict) and 1<=len(cards)<=64
+                            and time.time()-path.stat().st_mtime<5):
+                        self.session.send_board_move(cards)
+            except (OSError,ValueError,CloudError):
+                pass
+            self.stopped.wait(0.02)
+
     def watch(self,cancel):
         while not self.stopped.is_set() and not cancel.is_set():
             try:
                 last=None
                 for event in self.session.watch_board(cancelled=lambda:self.stopped.is_set() or cancel.is_set()):
+                    if event.get("type")=="board.cards":
+                        self.queue_delta(event)
+                        continue
                     cursor=event.get("cursor")
-                    if cursor!=last:self.changed.set()
+                    if event.get("cards"):
+                        self.queue_delta(event)
+                        if event.get("jobsChanged"):self.changed.set()
+                    elif cursor!=last:self.changed.set()
                     last=cursor
             except CloudError as error:
                 if self.stopped.is_set() or cancel.is_set():return
@@ -152,6 +217,7 @@ class WorkspaceWorker:
             self.cancel_watch=threading.Event();self.selected=value
             self.downloads.cancel_except(value)
             self.snapshot={};self.ready=False;self.chain=self.chains.setdefault(value,{})
+            self.reset_moves()
             atomic_json(self.root/"selected-project.json",{"id":value})
             self.cancel_watch=threading.Event();self.watcher=None
 
@@ -201,7 +267,16 @@ class WorkspaceWorker:
                 self.downloads.retry(self.selected,asset.get('file') or asset['fileRef'])
         elif action=="announce":
             self.client.announce(command["card_id"],command["kind"],command.get("title","Asset"),command["upload_id"],status=command.get("status","uploading"))
-        elif action=="positions":self.client.patch(command["cards"],only_missing=command.get("only_missing",False))
+        elif action=="positions":
+            result=self.client.patch(command["cards"],only_missing=command.get("only_missing",False))
+            self.position_results[command["id"]]=result
+            if len(self.position_results)>256:
+                for key in list(self.position_results)[:-256]:self.position_results.pop(key,None)
+            cards=self.snapshot.setdefault("cards",{})
+            for key,point in (result.get("cards") or {}).items():
+                if point is None:cards.pop(key,None)
+                else:cards[key]=point
+            for key in result.get("deleted",[]):cards.pop(key,None)
         elif action=="asset":
             upload_asset(command,self.client,self.root,self.snapshot,self.chain,self.uploads)
         elif action=="delete":
@@ -215,7 +290,7 @@ class WorkspaceWorker:
                 except CloudError as error:
                     if error.status!=404:raise
         else:raise CloudError("Unsupported project command.")
-        self.changed.set()
+        if action!="positions":self.changed.set()
 
     def transfer_client(self, project):
         # Never share the mutable project selection or socket with a transfer.
@@ -270,10 +345,12 @@ class WorkspaceWorker:
     def acknowledge(self,path,command):
         self.receipts[command["id"]]=True;self.errors.pop(command["id"],None)
         path.unlink(missing_ok=True)
-        # A receipt must not make the previous snapshot authoritative. Refresh
-        # small metadata before exposing it; file bytes never gate readiness.
-        if command.get("project_id","default")==self.selected:self.ready=False
-        self.changed.set();self.publish()
+        # Position receipts carry their own authoritative cards and revisions.
+        # They must not force a whole-board refresh or gate later writes.
+        if command.get("action")!="positions" and command.get("project_id","default")==self.selected:
+            self.ready=False
+        if command.get("action")!="positions":self.changed.set()
+        self.publish()
 
     def finish_transfer(self):
         task=self.transfer
@@ -398,4 +475,5 @@ class WorkspaceWorker:
     def close(self):
         self.stopped.set();self.cancel_watch.set()
         self.downloads.close()
-        if self.thread:self.thread.join(timeout=2)
+        for thread in (self.thread,self.moves_thread,self.live_thread):
+            if thread:thread.join(timeout=2)

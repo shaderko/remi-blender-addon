@@ -41,6 +41,10 @@ can be imported while billing is pending. **Stop Waiting** stops only local poll
 it does not cancel Cloud execution or release a spending hold. [Cloud client and
 current verification limits](docs/cloud_generation.md).
 
+Shared card positions use per-card revisions and ephemeral drag frames, never
+whole-board position broadcasts. See [shared board sync](docs/cloud_board_sync.md)
+for the transport, conflict rules and texture-drop restore path.
+
 The Blender add-on remains free and open source for local work and manual tools.
 
 ## What Remi does
@@ -633,11 +637,33 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for code ownership and
 
 ```bash
 # Build the installable extension
-./scripts/build_extension.sh "/Applications/Blender.app/Contents/MacOS/Blender"
+make build
+
+# Find Blender, build, install, and enable Remi
+make build-install
 
 # Run regressions, build, install, and smoke-test the archive
-./scripts/release_check.sh "/Applications/Blender.app/Contents/MacOS/Blender"
+make test
 ```
+
+Requires GNU Make, Python 3.11+, and Blender 5.3. Blender is detected on `PATH`,
+in macOS `/Applications` and `~/Applications`, or in Windows Blender Foundation
+folders under Program Files and the user's local Programs directory.
+Override paths with `make build BLENDER="/path/to/Blender" PYTHON="/path/to/python" OUT_DIR="dist"`.
+On Windows, run GNU Make from PowerShell or Git Bash (not WSL) with a native
+Windows Python. Builds target the current host: macOS Apple Silicon or Windows x64.
+Install the source-test dependencies listed in the
+[release workflow](.github/workflows/release-check.yml) in the selected Python environment.
+
+Packaging uses the existing native libraries. For a fresh checkout or after
+native source changes, run `make native` first; it requires CPython 3.13,
+CMake, pybind11, and a C++ compiler (see [Contributing](CONTRIBUTING.md)).
+Override its interpreter with `NATIVE_PYTHON="/path/to/python3.13"`.
+ZIPs are written to `dist/`; install the resulting ZIP through Blender's
+**Preferences → Get Extensions → Install from Disk**, or use `make build-install`
+to install into the detected Blender's user extensions and save enablement.
+Restart open Blender windows after installing. The shell scripts and
+`python scripts/release.py` commands remain available without Make.
 
 ## Credits and license
 

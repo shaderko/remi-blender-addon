@@ -517,6 +517,7 @@ class Board:
         self.region = (1440, 810)
         self.pan_drag = None
         self.card_drag = None
+        self.dragging_positions = set()
         self.box_drag = None
         self.resize_drag = None
         self.last_navigation = 0.0
@@ -564,6 +565,7 @@ class Board:
 
     # data ---------------------------------------------------------------
     def load(self, context, entries):
+        self.dragging_positions.clear()
         self.layout_namespace=layout_key(context)
         layout = load_layout(context)
         documents = layout.get("assets", [])
@@ -2675,14 +2677,25 @@ class REMI_BOARD_OT_run(Operator):
 
         if event.type == "ESC" and event.value == "PRESS":
             if board.card_drag is not None and "positions" in board.card_drag:
-                organizing.cancel_drag(board, board.card_drag)
+                drag = board.card_drag
+                organizing.cancel_drag(board, drag)
+                board.dragging_positions.clear()
+                from ..cloud.board_sync import end_live, force_positions
+                end_live(context, drag.get("targets") or [drag["path"]])
+                force_positions(context, drag.get("targets") or [drag["path"]])
                 self._release_input(board)
+                save_layout(context)
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
             if board.card_drag is not None and board.texture_drop is not None:
                 drag = board.card_drag
                 board.positions[drag["path"]] = list(drag["origin"])
+                board.dragging_positions.clear()
+                from ..cloud.board_sync import end_live, force_positions
+                end_live(context, drag.get("targets") or [drag["path"]])
+                force_positions(context, drag.get("targets") or [drag["path"]])
                 self._release_input(board)
+                save_layout(context)
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
             if board.link_drag is not None:
@@ -2766,6 +2779,8 @@ class REMI_BOARD_OT_run(Operator):
                 position = board.positions.get(drag["path"])
                 if position is not None:
                     board.move_selected(drag["path"], nx - position[0], ny - position[1])
+                    from ..cloud.board_sync import live as live_moves
+                    live_moves(context, drag.get("targets") or [drag["path"]])
                 board.texture_drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
                 board.group_drop = None if board.texture_drop is not None else organizing.drop_target(board, drag, mx, my)
             elif board.pan_drag is not None:
@@ -2943,9 +2958,12 @@ class REMI_BOARD_OT_run(Operator):
                     board.selected = {path}
                 store_selection(context, board.selected)
                 x, y, _w, _h = board.card_rect(path)
+                targets = board.selected if path in board.selected else {path}
+                board.dragging_positions = set(targets)
                 board.card_drag = {
-                    **organizing.drag_snapshot(board, board.selected if path in board.selected else {path}),
+                    **organizing.drag_snapshot(board, targets),
                     "path": path,
+                    "targets": list(targets),
                     "dx": mx - x,
                     "dy": my - y,
                     "start": (mx, my),
@@ -2979,17 +2997,26 @@ class REMI_BOARD_OT_run(Operator):
             board.group_drop = None
             if drop is not None:
                 board.positions[drag["path"]] = list(drag["origin"])
+                board.dragging_positions.clear()
+                from ..cloud.board_sync import end_live, force_positions
+                end_live(context, drag.get("targets") or [drag["path"]])
+                force_positions(context, drag.get("targets") or [drag["path"]])
                 board.card_drag = None
                 board.last_click = (None, 0.0)
                 try:
                     queue_texture(context, drop["target"], drop["source"])
                 except (ValueError, OSError) as exc:
                     self.report({"WARNING"}, str(exc))
+                # Commit the restored origin even when queueing raised.
+                save_layout(context)
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
             if drag is not None:
                 drag["move_only"] = drag.get("move_only", False) or event.ctrl
                 organizing.apply_drop(board, drag, organizing.drop_target(board, drag, mx, my))
+                board.dragging_positions.clear()
+                from ..cloud.board_sync import end_live
+                end_live(context, drag.get("targets") or [drag["path"]])
             if drag is not None and not drag["moved"] and not event.shift:
                 last_path, last_time = board.last_click
                 now = time.monotonic()
@@ -3043,6 +3070,12 @@ class REMI_BOARD_OT_run(Operator):
         board.texture_drop = None
         board.toolbar_pressed = board.toolbar_hover = ""
         board.text_drag = board.text_word_drag = False
+        getattr(board, "dragging_positions", set()).clear()
+        try:
+            from ..cloud.board_sync import end_live
+            end_live(bpy.context)
+        except Exception:
+            pass
 
     def _finish(self, context):
         if BOARD is getattr(self, "_board", None):
@@ -3717,6 +3750,12 @@ def stop_board(*, save=True):
     if board is None:
         return
     board.runner.close(bpy.context, board.catalog)
+    board.dragging_positions.clear()
+    try:
+        from ..cloud.board_sync import end_live
+        end_live(bpy.context)
+    except Exception:
+        pass
     if save:
         try:
             window = board_window(board)

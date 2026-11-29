@@ -216,6 +216,12 @@ def handle_event(context, board, event, mx, my):
         if event.type == "ESC" and event.value == "PRESS":
             cancel_drag(board, drag)
             board.group_drag = None
+            cards=list(board.dragging_positions)
+            board.dragging_positions.clear()
+            from ..cloud.board_sync import end_live, force_positions
+            end_live(context,cards)
+            force_positions(context,cards)
+            _save(context, board)
             return True
         if event.type == "MOUSEMOVE":
             if not drag.get("moved") and math.hypot(mx-drag["start"][0], my-drag["start"][1]) < 4:
@@ -229,12 +235,18 @@ def handle_event(context, board, event, mx, my):
                 model.groups[key].anchor = [anchor[0]+dx, anchor[1]+dy]
             board.group_drop = drop_target(board, drag, mx, my)
             board.last_navigation = time.monotonic()
+            from ..cloud.board_sync import live as live_moves
+            live_moves(context, board.dragging_positions)
             return True
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
             drag["move_only"] = drag.get("move_only", False) or event.ctrl
             apply_drop(board, drag, drop_target(board, drag, mx, my))
             board.group_drag = None
             board.group_drop = None
+            cards=list(board.dragging_positions)
+            board.dragging_positions.clear()
+            from ..cloud.board_sync import end_live
+            end_live(context,cards)
             _save(context, board)
             return True
         return True
@@ -274,7 +286,9 @@ def handle_event(context, board, event, mx, my):
             bpy.ops.wm.call_menu(name="REMI_BOARD_MT_group")
         elif key in board.group_selected:
             subtree = {child for group in board.group_selected for child in model.descendants(group)}
-            board.group_drag = {**drag_snapshot(board, board.selected, board.group_selected),
+            snapshot = drag_snapshot(board, board.selected, board.group_selected)
+            board.dragging_positions = set(snapshot["positions"])
+            board.group_drag = {**snapshot,
                 "start": (mx, my), "moved": False, "move_only": event.ctrl,
                 "moving_anchors": {group: list(model.groups[group].anchor) for group in subtree}}
         return True

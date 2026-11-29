@@ -105,19 +105,6 @@ and checksums in `provenance.json`. Remi invokes the tool as a local subprocess;
 no scene images are uploaded. Rendering uses Blender; the separate Python worker
 uses external numpy, scipy, Pillow, trimesh, and torch (not bundled).
 
-## Modly SplatToMesh adapter (legacy research baseline)
-
-- Project: [lightningpixel/modly-triposplat-extension](https://github.com/lightningpixel/modly-triposplat-extension)
-- Commit: `6fabeffbaf2b3c4d43b1b4e8f94d46068e8e18a5`
-- License: MIT; retained at `integrations/splat_mesh/vendor/MODLY_LICENSE.txt`
-- Vendored file: `integrations/splat_mesh/vendor/splat_mesh.py`
-
-This is no longer the Create Mesh backend. The adapter is a port of ComfyUI's native `SplatToMesh`
-(`comfy_extras/nodes_gaussian_splat.py`, VAST-AI / Comfy-Org), which is
-distributed under GPL-3.0. Remi is GPL-3.0-or-later, so the combination is
-license-compatible. The vendored file is unmodified. Its runtime dependencies
-(`torch`, `numpy`, `scipy`, `trimesh`) are external and not bundled.
-
 ## Splat texture projection
 
 - Files: `integrations/splat_project/` and `blender/splat_projection.py`

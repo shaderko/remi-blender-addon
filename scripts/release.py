@@ -22,7 +22,6 @@ NATIVE_MODULES = {
     "features/retopology/instant_meshes": "_remi_instant_meshes",
     "features/uv/engine": "_remi_uv_packer",
 }
-ADAPTIVE_DIRECTORY = "integrations/splat_mesh/remi_adaptive"
 
 TESTS = (
     "blender_architecture_regression.py",
@@ -77,6 +76,40 @@ def host_platform():
     if system == "Linux" and machine == "x86_64":
         return "linux-x64"
     raise RuntimeError(f"Unsupported release host: {system} {machine}")
+
+
+def blender_candidates():
+    """Find normal desktop installations, newest versioned directory first."""
+    if platform.system() == "Darwin":
+        for directory in (Path("/Applications"), Path.home() / "Applications"):
+            yield directory / "Blender.app/Contents/MacOS/Blender"
+            yield from sorted(directory.glob("Blender*.app/Contents/MacOS/Blender"),
+                              key=lambda path: tuple(map(int, re.findall(r"\d+", str(path)))),
+                              reverse=True)
+    elif platform.system() == "Windows":
+        for variable, subdirectory in (("ProgramFiles", "Blender Foundation"),
+                                       ("LOCALAPPDATA", "Programs/Blender Foundation")):
+            if directory := os.environ.get(variable):
+                yield from sorted((Path(directory) / subdirectory).glob("Blender*/blender.exe"),
+                                  key=lambda path: tuple(map(int, re.findall(r"\d+", str(path)))),
+                                  reverse=True)
+
+
+def find_blender(executable=None):
+    if executable:
+        found = shutil.which(executable)
+        if found:
+            return found
+        if Path(executable).is_file():
+            return str(Path(executable).resolve())
+        raise RuntimeError(f"Blender executable not found: {executable}")
+    if found := shutil.which("blender"):
+        return found
+    for candidate in blender_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError("Blender was not found. Set BLENDER=/path/to/blender with Make "
+                       "or pass --blender /path/to/blender.")
 
 
 def manifest():
@@ -153,16 +186,7 @@ def build_native(target):
                 run("codesign", "--force", "--sign", "-", replacement)
             replacement.replace(destination)
 
-    run(sys.executable, ROOT / ADAPTIVE_DIRECTORY / "build_native.py")
 
-
-def adaptive_library(root, target):
-    name = {"macos-arm64": "libremi_adaptive.dylib",
-            "windows-x64": "remi_adaptive.dll", "linux-x64": "libremi_adaptive.so"}[target]
-    path = root / ADAPTIVE_DIRECTORY / "_native" / name
-    if not path.is_file():
-        raise RuntimeError(f"Missing adaptive mesher library: {path}. Run the native command first.")
-    return path
 
 
 def native_file(root, directory, module, target):
@@ -178,11 +202,10 @@ def native_file(root, directory, module, target):
 def stage_extension(stage, target, wheel):
     native = [native_file(ROOT, directory, module, target)
               for directory, module in NATIVE_MODULES.items()]
-    native.append(adaptive_library(ROOT, target))
     # Never include another platform's binary, build caches, tests, or developer files.
     excluded = shutil.ignore_patterns(
         ".*", "__pycache__", "*.pyc", "*.so", "*.pyd", "*.dll", "*.dylib", "*.whl", "*.zip",
-        "dist", "scripts", "tests", "native", "weppy-project-sync", "models", "generations")
+        "dist", "scripts", "tests", "native", "Makefile", "weppy-project-sync", "models", "generations")
     def ignored(directory, names):
         result = set(excluded(directory, names))
         # These are pinned Python model definitions, not downloaded weights.
@@ -204,7 +227,6 @@ def verify_archive(artifact, target):
         native_file(ROOT, directory, module, target).relative_to(ROOT).as_posix()
         for directory, module in NATIVE_MODULES.items()
     }
-    expected_native.add(adaptive_library(ROOT, target).relative_to(ROOT).as_posix())
     with zipfile.ZipFile(artifact) as archive:
         data = tomllib.loads(archive.read("blender_manifest.toml").decode("utf-8"))
         expected_wheel = "wheels/" + wheel_spec(target)["filename"]
@@ -221,12 +243,6 @@ def verify_archive(artifact, target):
                             "integrations/splat_mesh/runtime.py",
                             "integrations/splat_mesh/splatmesh_worker.py",
                             "integrations/splat_mesh/requirements-splatmesh.txt"}
-        required_surface.update(f"{ADAPTIVE_DIRECTORY}/{name}" for name in
-                                ("__init__.py", "backend.py", "support.py", "adaptive.cpp", "provenance.json"))
-        provenance = json.loads(archive.read(ADAPTIVE_DIRECTORY + "/provenance.json"))
-        for name, expected in provenance["files"].items():
-            if hashlib.sha256(archive.read(ADAPTIVE_DIRECTORY + "/" + name)).hexdigest() != expected:
-                raise RuntimeError("Shared adaptive mesher source hash mismatch")
         if not required_surface.issubset(archive.namelist()):
             raise RuntimeError("Archive is missing packaged splat-to-mesh modules")
         if not {"features/remesh/lods.py", "features/remesh/textured_exchange.py",
@@ -372,13 +388,15 @@ def installed_ui_smoke(blender, artifact, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("fetch", "native", "build", "smoke", "smoke-ui", "check"))
-    parser.add_argument("--blender", default=shutil.which("blender") or
-                        "/Applications/Blender.app/Contents/MacOS/Blender")
+    parser.add_argument("command", choices=("fetch", "native", "build", "build-install", "smoke", "smoke-ui", "check"))
+    parser.add_argument("--blender", help="Blender executable (default: discover local installation)")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--artifact", type=Path)
     args = parser.parse_args()
     target = host_platform()
+    if args.command not in {"fetch", "native"}:
+        args.blender = find_blender(args.blender)
+        print(f"Using Blender: {args.blender}", flush=True)
     if args.command == "fetch":
         print(fetch_wheel(target))
     elif args.command == "native":
@@ -416,6 +434,10 @@ def main():
                         "--python", ROOT / "tests" / "blender_checkout_bootstrap.py",
                         "--python", ROOT / "tests" / test)
         artifact = build_extension(args.blender, args.output_dir.resolve(), target)
+        if args.command == "build-install":
+            run(args.blender, "--command", "extension", "install-file",
+                "--repo", "user_default", "--enable", artifact)
+            print("Remi installed and enabled. Restart any open Blender windows to load the update.", flush=True)
         if args.command == "check":
             installed_smoke(args.blender, artifact)
 

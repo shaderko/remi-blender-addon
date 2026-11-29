@@ -64,9 +64,28 @@ try:
  remote=web.board();assert next(a for a in remote['inputs'] if a['id']==card_id)['file']['kind']=='mesh'
  assert len(scene.objects)==len(scene_before)
  board.positions[identifier]=[300.125,-420.25];canvas.save_layout(bpy.context)
- wait(lambda:web.board()['cards'].get(card_id)==board_sync.web_position(board.positions[identifier]))
+ wait(lambda:all(web.board()['cards'].get(card_id,{}).get(key)==value
+                 for key,value in board_sync.web_position(board.positions[identifier]).items()))
  web.patch({card_id:{'x':456.75,'y':-123.5}})
  wait(lambda:board.positions[identifier]==board_sync.local_position({'x':456.75,'y':-123.5}))
+ # A drag is an ephemeral per-card frame, not a durable board write.
+ live=member.watch_board(timeout=10)
+ assert next(live)['type']=='subscribed'
+ board.dragging_positions.add(identifier)
+ board.positions[identifier]=[700.0,-500.0]
+ board_sync.live(bpy.context,[identifier])
+ event=next(live)
+ assert event['type']=='board.cards' and event['ephemeral'] is True
+ assert event['cards'][card_id]['x']==round(700.0/board_sync.RATIO,6)
+ assert event['cards'][card_id]['y']==round(500.0/board_sync.RATIO,6)
+ # Live frames are not persisted by the server.
+ assert web.board()['cards'][card_id]['x']==456.75
+ assert web.board()['cards'][card_id]['y']==-123.5
+ # Releasing commits exactly the final position once.
+ board.dragging_positions.clear();board_sync.end_live(bpy.context)
+ canvas.save_layout(bpy.context)
+ wait(lambda:web.board()['cards'].get(card_id,{}).get('x')==round(700.0/board_sync.RATIO,6))
+ live.close()
  # Run the real isolated edit and Apply path, not a hand-written upload.
  editing.open_edit_scene(bpy.context,identifier)
  edit=bpy.context.scene

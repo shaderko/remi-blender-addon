@@ -56,7 +56,7 @@ class WorkerFormatTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "byte length"):
                     texture_load(path)
 
-    @unittest.skipUnless(importlib.util.find_spec("splatmesh"), "pinned remi-splat-mesh backend required")
+    @unittest.skipUnless(importlib.util.find_spec("splatmesh.adaptive"), "pinned remi-splat-mesh adaptive backend required")
     def test_mesh_accepts_both_formats_and_real_worker_extracts_cloud_splat(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

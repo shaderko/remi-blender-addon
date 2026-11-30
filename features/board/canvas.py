@@ -744,7 +744,9 @@ class Board:
     def add_pending_card(self, prefix="pending:"):
         key = f"{prefix}{self.counter}"
         self.counter += 1
-        self.positions[key] = self.new_slot()
+        # Generated cards belong where the user is looking, not below the
+        # bottom-left card, which may be far outside the current view.
+        place_in_view(self, key)
         self.order.append(key)
         return key
 
@@ -800,7 +802,9 @@ class Board:
                 self.selected.discard(key)
                 self.selected.add(path)
         else:
-            self.positions[path] = self.new_slot()
+            # Results recovered without a pending card (for example after
+            # restarting Blender mid-job) should also appear in the view.
+            place_in_view(self, path)
             self.order.append(path)
         return asset
 
@@ -1051,9 +1055,11 @@ class Board:
                 copy.scale(max(1, int(width * scale)), max(1, int(height * scale)))
                 width, height = copy.size
                 texture = gpu.texture.from_image(copy)
-                actual = max(width, height)
-                state["tiers"][actual] = (texture, width, height, False)
-                state["best"] = max(state["best"], actual)
+                # Key the tier by the requested size, not the resulting pixels:
+                # Blender truncates a 511px source to 63px for a 64px tier, and
+                # advancing by the actual size would request 64 again forever.
+                state["tiers"][size] = (texture, width, height, False)
+                state["best"] = max(state["best"], size)
                 uploaded = True
             except Exception:
                 self.preview_errors[path] = f"Could not load preview: {source}"

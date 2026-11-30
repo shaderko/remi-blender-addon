@@ -109,7 +109,36 @@ with mock.patch.object(canvas.gpu.texture, "from_image", return_value=object()):
     assert state["image"] is None
     assert board.texture("lod") is not None
 
+# A 1668px source is capped to 511px, and Blender reports 63px for a 64px
+# scale. Tier progress must follow the requested size or the loop never ends.
+odd_source = temporary / "odd.png"
+odd = bpy.data.images.new("Remi LOD odd source", 1668, 943, alpha=True)
+odd.filepath_raw = str(odd_source)
+odd.file_format = "PNG"
+odd.save()
+bpy.data.images.remove(odd)
+board.catalog.assets["odd"] = Asset("odd", "IMAGE", artifact=str(odd_source), state="READY")
+uploads = []
+
+
+def guarded_from_image(image):
+    uploads.append(image.size[:])
+    if len(uploads) > 8:
+        raise RuntimeError("texture LOD did not converge")
+    return object()
+
+
+with mock.patch.object(canvas.gpu.texture, "from_image", side_effect=guarded_from_image):
+    assert board.load_texture("odd", canvas.THUMB) is True
+odd_state = board.textures["odd"]
+assert not board.preview_errors
+assert len(uploads) == 3, uploads
+assert set(odd_state["tiers"]) == {canvas.TEXTURE_PROXY, canvas.TEXTURE_MEDIUM, 511}
+assert odd_state["best"] == 511
+assert board.texture("odd") is not None
+
 board.release_texture("lod")
+board.release_texture("odd")
 assert "lod" not in board.textures
 canvas.BOARD = None
 remi.unregister()

@@ -50,7 +50,7 @@ def validate_settings(context, operation, options=None):
     else:
         settings = context.scene.remi_image
         if settings.model != "turbo":
-            raise CloudError("The API currently runs Iris Turbo. Choose Turbo or switch to Local for Base.")
+            raise CloudError("The Cloud API runs Z-Image Turbo. Choose Turbo or switch to Local for other models.")
         from ..images.settings import dimensions
         if max(dimensions(settings)) > 1024:
             raise CloudError("This API test supports up to 1024 pixels per side. Choose Square or use Local for larger sizes.")
@@ -110,9 +110,9 @@ class ApiGenerationJob:
         destination = self.directory / f"image_{self.index:03d}.png"
         destination.write_bytes(body)
         self.images.append({"file": destination.name, "seed": intent["options"].get("seed", 0)})
-        metadata = {"prompt": self.prompt, "negative_prompt": "", "model": "turbo", "model_label": "Iris-3B Turbo",
+        metadata = {"prompt": self.prompt, "negative_prompt": "", "model": "turbo", "model_label": "Z-Image Turbo",
             "width": self.options["width"], "height": self.options["height"], "seed": self.options.get("seed", 0),
-            "steps": 4, "cfg_scale": 1.0, "count": len(self.images), "images": self.images, "source": "api"}
+            "steps": 9, "cfg_scale": 0.0, "count": len(self.images), "images": self.images, "source": "api"}
         (self.directory / "meta.json").write_text(json.dumps(metadata), encoding="utf-8")
         (self.directory / "complete.json").write_text(json.dumps({"count": len(self.images)}), encoding="utf-8")
         from ..images.gallery import gallery

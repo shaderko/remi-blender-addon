@@ -28,7 +28,7 @@ class RemiCloudState(PropertyGroup):
     message: StringProperty(default="Sign in to Remi Cloud.",options={"SKIP_SAVE"})
     user_code: StringProperty(options={"SKIP_SAVE"})
     verification_url: StringProperty(options={"SKIP_SAVE"})
-    operation: EnumProperty(name="Generate",items=[("generate_image","Image","Iris-3B Turbo"),("generate","3D","IDOL Cloud native Gaussians")],default="generate_image",options={"SKIP_SAVE"})
+    operation: EnumProperty(name="Generate",items=[("generate_image","Image","Z-Image Turbo"),("generate","3D","IDOL Cloud native Gaussians")],default="generate_image",options={"SKIP_SAVE"})
     prompt: StringProperty(name="Prompt",maxlen=2000,options={"SKIP_SAVE"})
     image: StringProperty(name="Input Image",subtype="FILE_PATH",options={"SKIP_SAVE"})
     seed: IntProperty(name="Seed",default=0,min=0,max=2147483647,options={"SKIP_SAVE"})

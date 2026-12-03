@@ -179,6 +179,46 @@ class DownloadQueueTests(DownloadHelpers, unittest.TestCase):
             queue.close()
 
 
+    def test_returning_to_project_requeues_cancelled_download_without_backoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            started = threading.Event()
+            finish_cancelled_attempt = threading.Event()
+            calls = []
+
+            def download(project, file, progress, cancelled):
+                calls.append(project)
+                if len(calls) == 1:
+                    started.set()
+                    if not finish_cancelled_attempt.wait(3):
+                        raise AssertionError('Test did not release first download')
+                    self.assertTrue(cancelled())
+                    raise CloudError('Socket timed out while leaving the project', retryable=True)
+                return self.result(Path(directory), file)
+
+            queue = Downloads(download, clock=lambda: 0)
+            assets = self.assets(1)
+            key = queue.key('default', assets[0]['file'])
+            try:
+                queue.tick('default', assets)
+                self.assertTrue(started.wait(1))
+                first = queue.active[key]['future']
+                queue.cancel_except('other')
+                queue.tick('other', [])
+                queue.tick('default', assets)
+                finish_cancelled_attempt.set()
+                with self.assertRaises(CloudError):
+                    first.result(timeout=3)
+                queue.tick('default', assets)
+                self.assertNotEqual(assets[0]['download']['state'], 'retrying')
+                self.wait(queue, assets, lambda: assets[0]['download']['state'] == 'ready')
+                self.assertEqual(assets[0]['download']['attempt'], 1)
+                self.assertNotIn('downloadError', assets[0])
+                self.assertEqual(calls, ['default', 'default'])
+            finally:
+                finish_cancelled_attempt.set()
+                queue.close()
+
+
 class HTTPDownloadTests(DownloadHelpers, unittest.TestCase):
     def test_real_compressed_http_queue_and_restart_reuse_verified_cache(self):
         from integrations.remi_cloud.sdk.embedded import CloudSession

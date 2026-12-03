@@ -112,10 +112,11 @@ class Downloads:
             self.active.pop(key)
             record = self.records[key]
             try:
-                result = task['future'].result()
-                path = result['path']
+                # A project switch takes precedence over a late transfer error.
                 if task['cancel'].is_set():
                     raise InterruptedError('Download cancelled')
+                result = task['future'].result()
+                path = result['path']
                 stamp = Path(path).stat()
                 record.update(state='ready', path=path, file=result['file'], stamp=(stamp.st_mtime_ns, stamp.st_size),check_at=self.clock()+5)
                 record.pop('error', None)

@@ -1,4 +1,4 @@
-"""Real event-loop cancellation while the owned surface optimizer is running."""
+"""Real event-loop cancellation of the owned Rust mesher."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -25,7 +25,7 @@ from remi.features.generation.mesh_operators import runtime
 
 splat = import_splats(bpy.context, args.archive)
 settings = bpy.context.scene.remi_generation
-settings.mesh_quality = "DENSE"
+settings.mesh_resolution = 192
 settings.mesh_output = str(args.output.resolve())
 state = bpy.context.window_manager.remi_generation
 started = time.monotonic()
@@ -43,8 +43,7 @@ def tick():
             assert bpy.ops.remi.create_mesh("INVOKE_DEFAULT") == {"RUNNING_MODAL"}
             job, temporary = runtime.job, Path(runtime.temp_archive)
             assert state.mesh_busy and temporary.is_file()
-        if not requested and job.status().get("phase", "").startswith("Optimizing surface"):
-            assert job.poll() is None
+        if not requested:
             assert bpy.ops.remi.cancel_mesh() == {"FINISHED"}
             requested = True
         if requested and not state.mesh_busy:
@@ -52,7 +51,7 @@ def tick():
             assert job.process.poll() is not None and not temporary.exists()
             assert state.mesh_status_kind == "CANCELLED", state.mesh_status
             assert mesh_for_splat(splat) is None and not splat.hide_get()
-            assert not (job.directory / "complete.json").exists()
+            assert not (job.directory / "mesh.ply").exists()
             assert not (job.directory / "mesh.ply").exists()
             (args.output / "cancel_modal_passed.txt").write_text("Cancelled owned optimizer; source preserved\n")
             print("REMI_MESH_CANCEL_MODAL_OK", flush=True)

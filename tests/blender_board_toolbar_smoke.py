@@ -130,7 +130,7 @@ def advance():
         click_tool("mesh", "RIGHTMOUSE")  # Settings work even while the action is disabled.
     elif step == 4:
         assert not board.focused and len(board.catalog.assets) == 3
-        scene.remi_generation.mesh_quality = "FAST"
+        scene.remi_generation.mesh_resolution = 128
         bpy.ops.screen.screenshot(filepath=str(OUTPUT / "mesh-settings.png"))
         dismiss()
     elif step == 5:
@@ -138,7 +138,7 @@ def advance():
         click_tool("mesh")
     elif step == 6:
         result = newest("CREATE_MESH")
-        assert result.state == "QUEUED" and result.settings["quality"] == "FAST"
+        assert result.state == "QUEUED" and result.settings["mesh"]["resolution"] == 128
         assert board.selected == set(canvas.selected_paths(bpy.context)) == {result.id}
         assert len(board.catalog.assets) == 4, "Left-click waited for a second confirmation"
         click_tool("generate3d", "RIGHTMOUSE")
@@ -233,7 +233,7 @@ def advance():
         window, scene = bpy.context.window, bpy.context.scene
         if board is None:
             return 0.2
-        assert scene.remi_generation.mesh_quality == "FAST" and scene.remi_generation.seed == 314159
+        assert scene.remi_generation.mesh_resolution == 128 and scene.remi_generation.seed == 314159
         assert scene.remi_flow.preset == "CURRENT" and scene.remi_settings.bake_texture_size == 512
         assert scene.remi_texture.texture_size == "1024" and scene.remi_texture.normal_smoothing == 4
         assert [(tool.id, rect) for tool, rect in toolbar.buttons(board)] == geometry

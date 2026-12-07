@@ -3,6 +3,7 @@ from pathlib import Path
 
 import bpy
 
+from ...integrations.splat_mesh.settings import MESH_FIELDS
 from ...blender.reconstructed_mesh import is_reconstructed_mesh, mesh_for_splat
 from .mesh_operators import can_convert, splat_source
 
@@ -114,9 +115,10 @@ def draw_generation_settings(layout, context, include_backend=True):
     controls.prop(settings, "output")
     controls.separator()
     controls.label(text="Reconstructed Mesh")
-    controls.prop(settings, "mesh_quality")
+    for name in MESH_FIELDS:
+        controls.prop(settings, f"mesh_{name}")
     controls.label(text="Native Gaussian rendering · Blender 5.3+", icon="INFO")
-    controls.label(text="Needs remi-splat-mesh in the external Python", icon="INFO")
+    controls.label(text="Uses the bundled Rust CPU mesher", icon="INFO")
     controls.prop(settings, "mesh_output")
 
 

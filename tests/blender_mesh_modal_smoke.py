@@ -2,7 +2,7 @@
 
 Run WITHOUT --background:
   blender --factory-startup --python tests/blender_mesh_modal_smoke.py -- \
-      --archive path/to/splats.npz [--python path/to/python.exe]
+      --archive path/to/splats.npz
 """
 import argparse
 import importlib.util
@@ -16,7 +16,6 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--archive", type=Path, required=True)
-parser.add_argument("--python", default="")
 parser.add_argument("--output", type=Path, default=ROOT / "generations" / "mesh_modal_smoke")
 args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 args.output.mkdir(parents=True, exist_ok=True)
@@ -34,7 +33,6 @@ bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
 splat = import_splats(bpy.context, args.archive)
 settings = bpy.context.scene.remi_generation
-settings.python = args.python or settings.python
 settings.mesh_output = str((args.output / "meshes").resolve())
 started = time.monotonic()
 state = bpy.context.window_manager.remi_generation
@@ -47,8 +45,8 @@ def finish():
         return 0.5
     active = bpy.context.view_layer.objects.active
     assert active and active.get("remi_reconstructed_mesh"), state.mesh_status
-    assert active.type == "MESH" and len(active.data.polygons) > 10000
-    assert len(active.data.color_attributes) >= 1
+    assert active.type == "MESH" and len(active.data.polygons) > 0
+    assert not active.data.color_attributes
     assert len(active.data.materials) == 1
     assert bpy.context.scene.remi_flow.preset == "RECONSTRUCTED"
     assert splat.hide_get()

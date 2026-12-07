@@ -9,7 +9,7 @@ from bpy.types import Operator
 from ...blender.gaussian_splats import is_splat_object, write_splat_archive
 from ...blender.reconstructed_mesh import import_reconstructed_mesh
 from ...integrations.splat_mesh.client import MeshJob
-from ...integrations.triposplat.client import shutdown_generation_server
+from ...integrations.splat_mesh.settings import MeshSettings
 
 
 class MeshRuntime:
@@ -74,7 +74,7 @@ def _phase_label(phase):
 class Remi_OT_CreateMesh(Operator):
     bl_idname = "remi.create_mesh"
     bl_label = "Create Mesh"
-    bl_description = "Create a camera-aware surface constrained by rendered Gaussian silhouettes; preserve dense detail"
+    bl_description = "Reconstruct a triangle surface from the selected Gaussian splat"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -91,20 +91,16 @@ class Remi_OT_CreateMesh(Operator):
         try:
             if source is None:
                 raise ValueError("Select a Remi Gaussian splat object first")
-            if not settings.python:
-                raise ValueError("Choose the external Python in generation settings")
             if not settings.mesh_output:
                 raise ValueError("Choose a Mesh Output folder in generation settings")
             temporary = Path(bpy.app.tempdir or tempfile.gettempdir())
             temporary = temporary / f"remi_mesh_source_{uuid.uuid4().hex}.npz"
             runtime.temp_archive = temporary
             write_splat_archive(source, temporary)
-            shutdown_generation_server()  # Release this add-on's warm model before GPU reconstruction.
             runtime.job = MeshJob.start(
-                python=bpy.path.abspath(settings.python),
                 archive=temporary,
                 output=bpy.path.abspath(settings.mesh_output),
-                quality=settings.mesh_quality,
+                settings=MeshSettings.from_blender(settings),
                 source=source.name,
             )
             runtime.manager = context.window_manager

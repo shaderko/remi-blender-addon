@@ -263,7 +263,7 @@ source.select_set(True)
 print("REMI_INSTALLED_ALPHA_GUIDED_REPAIR_OK")
 assert hasattr(bpy.ops.remi, "create_mesh")
 assert hasattr(bpy.ops.remi, "cancel_mesh")
-assert bpy.context.scene.remi_generation.mesh_quality == "DENSE"
+assert bpy.context.scene.remi_generation.mesh_resolution == 192
 assert bpy.context.scene.remi_texture.bake_method == "OCTREE"
 assert bpy.context.scene.remi_texture.ray_steps == "512"
 from pathlib import Path

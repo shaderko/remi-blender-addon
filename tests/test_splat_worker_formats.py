@@ -1,5 +1,4 @@
 """Cloud/local worker format compatibility; untrusted pickle stays disabled."""
-import importlib.util
 import json
 from pathlib import Path
 import pickle
@@ -12,10 +11,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "integrations/splat_mesh"))
-from integrations.triposplat.splat_data import load, save, save_native
+from integrations.triposplat.splat_data import save, save_native
 from integrations.splat_project.worker import _load_splats as texture_load
-from integrations.splat_mesh import splatmesh_worker as mesh_worker
+from integrations.splat_mesh.client import MeshJob, executable_path
+from integrations.splat_mesh.settings import MeshSettings
 
 
 def arrays():
@@ -56,35 +55,75 @@ class WorkerFormatTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "byte length"):
                     texture_load(path)
 
-    @unittest.skipUnless(importlib.util.find_spec("splatmesh.adaptive"), "pinned remi-splat-mesh adaptive backend required")
-    def test_mesh_accepts_both_formats_and_real_worker_extracts_cloud_splat(self):
+    def test_mesh_settings_are_bounded_and_snapshotted(self):
+        for invalid in (
+            {"resolution": 513}, {"resolution": 31}, {"resolution": True},
+            {"level": float("nan")}, {"level": 1.0}, {"size_normalize": 1},
+            {"min_component_faces": -1}, {"taubin_iterations": 31},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                MeshSettings(**invalid)
+        settings = MeshSettings(resolution=64, taubin_iterations=0, size_normalize=False)
+        snapshot = settings.snapshot()
+        snapshot["resolution"] = 192
+        self.assertIn("--no-size-normalize", settings.cli_args())
+        self.assertEqual(settings.resolution, 64)
+
+    @unittest.skipUnless(executable_path().is_file(), "build the pinned Rust executable first")
+    def test_native_mesher_reads_both_formats_and_publishes_verified_outputs(self):
+        settings = MeshSettings(resolution=64, min_component_faces=0, taubin_iterations=2)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name, writer in (("local.npz", save), ("legacy.npz", lambda p, a: np.savez(p, **a)), ("cloud.splat", save_native)):
-                path = root / name
-                writer(path, arrays())
-                splats = mesh_worker._load_splats(path)
-                for key in ("positions", "scales", "rotations", "opacities"):
-                    np.testing.assert_array_equal(getattr(splats, key), arrays()[key])
-                np.testing.assert_array_equal(splats.colors, arrays()["sh_dc"])
-            request = root / "request.json"
-            request.write_text(json.dumps({"archive": str(root / "cloud.splat"),
-                                           "quality": "FAST", "resolution": 64}))
-            with patch.object(sys, "argv", ["worker", "--request", str(request)]):
-                self.assertEqual(mesh_worker.main(), 0)
-            report = json.loads((root / "report.json").read_text())
-            self.assertEqual(report["gaussians"], 27)
-            self.assertEqual(report["mesher"], "remi-adaptive-cpu-v1")
-            self.assertGreater(report["adaptive"]["coarse_sample_count"], 0)
-            self.assertGreater(report["adaptive"]["fine_surface_leaves"], 0)
-            self.assertGreater(report["triangles"], 0)
-            self.assertTrue((root / "complete.json").is_file())
-            self.assertTrue((root / "mesh.ply").read_bytes().startswith(b"ply\n"))
+            meshes = []
+            for name, writer in (("local.npz", save), ("legacy.npz", lambda p, a: np.savez(p, **a)),
+                                 ("cloud.splat", save_native), ("cloud-cache.npz", save_native)):
+                with self.subTest(name=name):
+                    path = root / name
+                    writer(path, arrays())
+                    job = MeshJob.start(archive=path, output=root, settings=settings)
+                    try:
+                        self.assertEqual(job.process.wait(timeout=45), 0)
+                        mesh = job.result()
+                        meshes.append(mesh.read_bytes())
+                        report = json.loads((job.directory / "report.json").read_text())
+                        self.assertEqual(report["splats"], 27)
+                        self.assertEqual(report["mesher"], "remi-rust-cpu-v1")
+                        self.assertEqual(report["settings"], settings.snapshot())
+                        self.assertGreater(report["triangles"], 0)
+                        self.assertTrue(meshes[-1].startswith(b"ply\n"))
+                        self.assertEqual(job.result(), mesh)
+                    finally:
+                        job.cancel()
+            self.assertTrue(all(mesh == meshes[0] for mesh in meshes))
+
+    @unittest.skipUnless(executable_path().is_file(), "build the pinned Rust executable first")
+    def test_native_mesher_rejects_pickled_arrays_without_publishing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
             path = root / "bad.npz"
-            np.savez(path, schema=1, **{**arrays(), "positions": np.array([object()])})
-            with patch("pickle.load", side_effect=AssertionError("pickle executed")):
-                with self.assertRaises(ValueError):
-                    mesh_worker._load_splats(path)
+            np.savez(path, **{**arrays(), "positions": np.array([object()])})
+            job = MeshJob.start(archive=path, output=root)
+            try:
+                self.assertNotEqual(job.process.wait(timeout=45), 0)
+                with self.assertRaisesRegex(RuntimeError, r"worker\.log"):
+                    job.result()
+                self.assertFalse((job.directory / "mesh.ply").exists())
+            finally:
+                job.cancel()
+
+
+    @unittest.skipUnless(executable_path().is_file(), "build the pinned Rust executable first")
+    def test_native_mesher_cancel_never_publishes_partial_geometry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "cloud.splat"
+            save_native(path, arrays())
+            settings = MeshSettings(resolution=512, min_component_faces=0)
+            job = MeshJob.start(archive=path, output=root, settings=settings)
+            job.cancel()
+            self.assertIsNotNone(job.poll())
+            self.assertFalse((job.directory / "mesh.ply").exists())
+            self.assertFalse((job.directory / "report.json").exists())
 
 
 if __name__ == "__main__":

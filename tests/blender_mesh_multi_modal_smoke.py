@@ -43,7 +43,7 @@ splat2 = import_splats(bpy.context, archive2)
 archive1.unlink()
 archive2.unlink()
 settings = bpy.context.scene.remi_generation
-settings.mesh_quality = "FAST"
+settings.mesh_resolution = 128
 settings.mesh_output = str((args.output / "meshes").resolve())
 state = bpy.context.window_manager.remi_generation
 started = time.monotonic()

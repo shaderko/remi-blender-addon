@@ -28,6 +28,7 @@ from bpy.types import FileHandler, Menu, Operator, OperatorFileListElement
 from bpy_extras.io_utils import ExportHelper
 from gpu_extras.batch import batch_for_shader
 
+from ...integrations.splat_mesh.settings import MESH_FIELDS, MeshSettings
 from ...blender import gaussian_splats
 from ..images.gallery import gallery
 from .assets import Asset, Catalog, OBJECT_ASSET_KEY, OBJECT_REVISION_KEY, SCENE_ASSETS_KEY
@@ -1579,9 +1580,8 @@ def create_meshes(context, identifiers):
     if not targets:
         raise ValueError("Choose completed 3D source cards")
     settings = context.scene.remi_generation
-    options = {"python": generation_options(context)["python"],
-               "output": bpy.path.abspath(settings.mesh_output),
-               "quality": settings.mesh_quality}
+    options = {"output": bpy.path.abspath(settings.mesh_output),
+               "mesh": MeshSettings.from_blender(settings).snapshot()}
     created = [board.derive(parent.id, "MESH", "CREATE_MESH", options, "Mesh")
                for parent in targets]
     board.selected = {asset.id for asset in created}
@@ -3459,7 +3459,8 @@ class REMI_BOARD_OT_create_mesh(Operator):
         count = len(self.targets())
         self.layout.label(text=(f"Create {count} mesh cards; keep each 3D source"
                                if count > 1 else "Create a new mesh asset; keep the 3D source"))
-        self.layout.prop(context.scene.remi_generation, "mesh_quality", text="Quality")
+        for name in MESH_FIELDS:
+            self.layout.prop(context.scene.remi_generation, f"mesh_{name}")
         self.layout.label(text="Runs locally, outside the current scene", icon="INFO")
 
     def execute(self, context):

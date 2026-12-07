@@ -94,7 +94,7 @@ def advance():
             host = settings_window.active_window
             assert len([action for _,action in host.actions if action[0] == "section"]) == len(SECTIONS)
             host.activate(bpy.context,("section","mesh"))
-            assert current("mesh_quality")
+            assert current("mesh_resolution") and current("mesh_level")
             host.activate(bpy.context,("section","generate3d"))
             seed = bpy.context.scene.remi_generation.seed
             host.activate(bpy.context, ("step", (current("seed"), 1)))

@@ -1,6 +1,8 @@
 """One set of RNA-backed settings for the overview and tool windows."""
 from dataclasses import dataclass, field
 
+from ...integrations.splat_mesh.settings import MESH_FIELDS
+
 
 SECTIONS = {
     "general": ("General", "Your account and generation setup."),
@@ -152,7 +154,8 @@ def settings_items(context, section):
             prop(generation, "model_cache_minutes", "Keep model loaded (min)")
             action("Download 3D model", "remi.download_models")
     elif section == "mesh":
-        prop(generation, "mesh_quality", "Quality")
+        for name in MESH_FIELDS:
+            prop(generation, f"mesh_{name}")
         prop(generation, "mesh_output", "Output folder")
         note("Mesh conversion runs on this computer.")
     elif section == "texture":

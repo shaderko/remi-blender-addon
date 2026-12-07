@@ -381,11 +381,11 @@ Open **Remi Board** from the viewport header to generate with the local
 `rand6_100_ncm` model or the optional upstream TripoSplat flow model. This uses
 an external CUDA/PyTorch environment, saves native Gaussian-splat PLY files, and
 imports lossless splat data with a
-**native Gaussian point cloud on Blender 5.3**. **Create Mesh** requires Blender
-5.3 with the `remi-splat-mesh` backend in the external Python environment.
-It reconstructs a vertex-colored opacity iso-surface from the Gaussian data.
-**Dense** uses a 512³ field; **Fast** uses 256³. No separate surface executable
-is required. **Create Mesh** adds a separate mesh card without changing the
+**native Gaussian point cloud on Blender 5.3**. **Create Mesh** uses the
+bundled local Rust CPU mesher; there is no separate Python setup for this step.
+Open Create Mesh settings to adjust resolution, surface threshold, size
+normalization, minimum component faces, and smoothing. The result is a separate
+untextured mesh card. Use **Texture Mesh** for appearance baking. This does not change the
 working scene or automatically reducing geometry. Each 3D card
 keeps its own result; multiple models in one file are supported without an
 archive cache. This is a

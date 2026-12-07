@@ -22,3 +22,5 @@ features/retopology/instant_meshes/_native/*.pyd
 features/uv/engine/_native/*.pyd
 features/retopology/instant_meshes/_native/*-linux-gnu.so
 features/uv/engine/_native/*-linux-gnu.so
+
+integrations/splat_mesh/bin/

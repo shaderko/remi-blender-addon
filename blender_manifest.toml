@@ -21,8 +21,8 @@ copyright = [
   "2015 Wenzel Jakob, Daniele Panozzo, Marco Tarini, Olga Sorkine-Hornung",
 ]
 
-# scripts/release.py selects matching CPython 3.13 binaries and one wheel
-# for each platform-specific archive.
+# scripts/release.py selects matching CPython 3.13 binaries, one wheel and
+# one Rust mesher for each platform-specific archive.
 platforms = ["macos-arm64", "windows-x64", "linux-x64"]
 
 wheels = [

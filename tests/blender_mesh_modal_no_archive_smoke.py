@@ -14,8 +14,7 @@ from mathutils import Matrix
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--archive", type=Path, required=True)
-parser.add_argument("--python", default="")
-parser.add_argument("--quality", choices=("DENSE", "FAST"), default="DENSE")
+parser.add_argument("--resolution", type=int, default=192)
 parser.add_argument("--output", type=Path, default=ROOT / "generations" / "mesh_no_archive_smoke")
 args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 args.output.mkdir(parents=True, exist_ok=True)
@@ -39,8 +38,7 @@ source_copy.unlink()
 assert not source_copy.exists()
 assert len(splat_arrays(splat)["positions"]) > 0
 settings = bpy.context.scene.remi_generation
-settings.python = args.python or settings.python
-settings.mesh_quality = args.quality
+settings.mesh_resolution = args.resolution
 settings.mesh_output = str((args.output / "meshes").resolve())
 splat.matrix_world = Matrix.Translation((1.2, -0.8, 0.4)) @ Matrix.Diagonal((1.1, 0.8, 1.3, 1.0))
 state = bpy.context.window_manager.remi_generation
@@ -54,16 +52,16 @@ def _finish():
         return 0.5
     active = bpy.context.view_layer.objects.active
     assert active and active.get("remi_reconstructed_mesh"), state.mesh_status
-    assert active.type == "MESH" and len(active.data.polygons) > 10000
-    assert len(active.data.color_attributes) >= 1
+    assert active.type == "MESH" and len(active.data.polygons) > 0
+    assert not active.data.color_attributes
     assert len(active.data.materials) == 1
     assert mesh_for_splat(splat) is active
     assert active.matrix_world == splat.matrix_world
     assert active["remi_mesh_source_object"] == splat.name
     import json
     report = json.loads(Path(active["remi_mesh_report"]).read_text())
-    assert report["quality"] == args.quality and report["schema"] == 2
-    assert (Path(active["remi_mesh_ply"]).parent / "source.npz").is_file()
+    assert report["resolution"] == args.resolution and report["schema"] == 3
+    assert (Path(active["remi_mesh_ply"]).parent / "request.json").is_file()
     assert splat.get("remi_mesh_object") == active.name
     assert bpy.context.scene.remi_flow.preset == "RECONSTRUCTED"
     (args.output / "mesh_no_archive_smoke_passed.txt").write_text(

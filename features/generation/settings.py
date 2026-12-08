@@ -9,6 +9,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from bpy.types import PropertyGroup
 
 from ...integrations.triposplat.download import DEFAULT_MODEL_BASE
+from ...integrations.splat_mesh.settings import MAX_TARGET_VERTICES, MeshSettings
 
 
 def _configuration_defaults():
@@ -150,10 +151,24 @@ class RemiGenerationSettings(PropertyGroup):
         max=120,
         update=_cache_changed,
     )
-    mesh_quality: EnumProperty(name="Mesh Quality", items=[
-        ("DENSE", "Dense · Surface Optimized", "Optimize against rendered views, then extract and validate a dense surface; highest detail and memory use"),
-        ("FAST", "Fast · Direct Surface", "Extract a camera-aware opacity surface and validate it against rendered silhouettes, without optimization"),
-    ], default="DENSE")
+    mesh_resolution: IntProperty(
+        name="Resolution", default=MeshSettings.resolution, min=32, max=512,
+        description="Grid samples along the longest axis; higher values need more time and memory")
+    mesh_level: FloatProperty(
+        name="Surface Threshold", default=MeshSettings.level, min=0.001, max=0.999, precision=3,
+        description="Opacity at which to extract a surface; lower values can include more fragments")
+    mesh_size_normalize: BoolProperty(
+        name="Normalize Splat Sizes", default=MeshSettings.size_normalize,
+        description="Normalize Gaussian sizes during extraction")
+    mesh_min_component_faces: IntProperty(
+        name="Minimum Component Faces", default=MeshSettings.min_component_faces, min=0, max=100000,
+        description="Remove disconnected pieces smaller than this triangle count; zero keeps them")
+    mesh_target_vertices: IntProperty(
+        name="Target Vertices", default=MeshSettings.target_vertices, min=0, max=MAX_TARGET_VERTICES,
+        description="Best-effort output vertex target after extraction; zero disables simplification")
+    mesh_taubin_iterations: IntProperty(
+        name="Smoothing Iterations", default=MeshSettings.taubin_iterations, min=0, max=30,
+        description="Smooth the surface without major shrinkage; zero keeps the extracted shape")
     gaussians: EnumProperty(name="Gaussians", items=[
         (str(n), f"{n:,}", "Number of native Gaussian splats") for n in (32768, 65536, 131072, 262144)
     ], default="65536")

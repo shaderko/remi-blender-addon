@@ -30,15 +30,6 @@ def write_json(path, value):
             time.sleep(0.05)
 
 
-def status(output, phase, **extra):
-    write_json(Path(output) / "status.json", {"phase": phase, **extra})
-
-
-def check_cancel(output):
-    if (Path(output) / "cancel.request").exists():
-        raise InterruptedError("Mesh reconstruction cancelled")
-
-
 def terminate_tree(process, *, group=False):
     """Cancel an owned subprocess tree. Never terminates applications by name."""
     if process.poll() is not None:

@@ -13,14 +13,15 @@ addon = importlib.import_module(module_name)
 archive = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
 output = Path(tempfile.mkdtemp(prefix="remi-installed-mesh-opt-", dir=bpy.app.tempdir))
 settings = bpy.context.scene.remi_generation
-settings.mesh_quality = "FAST"
+settings.mesh_resolution = 128
 settings.mesh_output = str(output)
 client = importlib.import_module(module_name + ".integrations.splat_mesh.client")
+mesh_settings = importlib.import_module(module_name + ".integrations.splat_mesh.settings")
 adapter = importlib.import_module(module_name + ".blender.reconstructed_mesh")
 splats = importlib.import_module(module_name + ".blender.gaussian_splats")
 splat = splats.import_splats(bpy.context, archive)
 job = client.MeshJob.start(
-    python=bpy.path.abspath(settings.python), archive=archive, output=output, quality=settings.mesh_quality,
+    archive=archive, output=output, settings=mesh_settings.MeshSettings.from_blender(settings),
 )
 try:
     deadline = time.monotonic() + 600
@@ -36,6 +37,6 @@ bpy.context.scene.remi_flow.preset = "RECONSTRUCTED"
 assert bpy.ops.remi.run_full_flow() == {"FINISHED"}
 after = len(bpy.context.active_object.data.polygons)
 assert 0 < after < before, (before, after)
-assert len(bpy.context.active_object.data.color_attributes) >= 1
+assert not bpy.context.active_object.data.color_attributes
 assert len(bpy.context.active_object.data.materials) >= 1
 print("INSTALLED MESH OPTIMIZE OK", before, "->", after, flush=True)

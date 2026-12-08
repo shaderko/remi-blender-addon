@@ -11,9 +11,10 @@ import uuid
 import bpy
 
 from ...integrations.iris3b.client import shutdown_iris_server
-from ...integrations.triposplat.client import GenerationJob, shutdown_generation_server
+from ...integrations.triposplat.client import GenerationJob
 from ...integrations.splat_mesh.client import MeshJob
 from ...integrations.splat_mesh.runtime import terminate_tree
+from ...integrations.splat_mesh.settings import MeshSettings
 from ..generation.settings import default_python
 
 
@@ -107,10 +108,8 @@ class Runner:
             state.busy, state.source_image = True, parent.artifact
             state.status_kind = "PROGRESS"
         elif asset.operation == "CREATE_MESH":
-            shutdown_iris_server()
-            shutdown_generation_server()
-            self.job = MeshJob.start(python=options["python"], archive=parent.artifact,
-                output=options["output"], quality=options["quality"], source=parent.id)
+            self.job = MeshJob.start(archive=parent.artifact, output=options["output"],
+                settings=MeshSettings(**options.get("mesh", {})), source=parent.id)
             context.window_manager.remi_generation.mesh_busy = True
         elif asset.operation == "FLOW":
             self.job = LocalBlenderJob.start(output=options["output"], request={

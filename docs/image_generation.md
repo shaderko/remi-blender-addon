@@ -189,24 +189,20 @@ but keeps the editable stacks on the source objects.
 
 ### Create a mesh
 
-This beta targets **Blender 5.3 on Windows x64**. Install the reconstruction
-backend into the configured external Python environment, not Blender's Python:
+The platform-specific Remi extension includes a Rust CPU executable for
+**Create Mesh**, separate from the external Python used by local generation
+models. It runs locally on the active Gaussian splat or a completed 3D source
+card. Choose resolution (32–512), surface threshold (0.001–0.999), size
+normalization, minimum component faces (0–100,000), smoothing (0–30 iterations),
+and target vertices in the board’s Create Mesh settings. The default 150,000
+vertex target simplifies after extraction and is best-effort; 0 disables it.
+Each queued mesh keeps its settings. Higher resolutions can use considerably
+more memory regardless of the vertex target.
 
-```powershell
-python -m pip install -r integrations/splat_mesh/requirements-splatmesh.txt
-```
-
-Use the requirements file inside the installed extension or the source checkout.
-It pins the `remi-splat-mesh` v0.2.0 platform wheel and installs it plus
-NumPy/SciPy/scikit-image. The wheel contains the native adaptive mesher; no
-CUDA/PyTorch is required for Create Mesh. Building from source requires CMake and
-a C++17 compiler. No Spirula executable, Surface Tool Folder, or Install Surface
-Tool action is needed. Existing generation models are separate from this meshing
-backend.
-
-After generation, select the 3D card and click **Create Mesh**. The external
-worker creates a separate vertex-colored mesh card; neither asset is imported
-into the working scene automatically. Every 3D card can be converted independently.
+Select a 3D card and click **Create Mesh**. The resulting mesh has geometry
+only; use **Texture Mesh** to bake the source appearance. Neither asset is
+automatically imported into the working scene. A source checkout needs Cargo
+and `python scripts/release.py mesher` (included in the native build).
 
 Board jobs read the card's file-backed Gaussian archive, so keep the generation
 folders and `splats.npz`. Use **Edit in Blender** to inspect the mesh in its own

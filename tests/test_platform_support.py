@@ -21,6 +21,7 @@ def load_module(name, path):
 
 
 release = load_module("remi_release", ROOT / "scripts" / "release.py")
+from integrations.splat_mesh import client as splat_mesh_client
 with mock.patch.dict(sys.modules, {"bpy": types.ModuleType("bpy")}):
     disk = load_module("remi_disk", ROOT / "workflow" / "disk.py")
 
@@ -136,8 +137,29 @@ class PackagingTests(unittest.TestCase):
                 vendor.mkdir(parents=True)
                 (vendor / "model.py").write_text("# retained inference source\n")
                 stage = Path(temporary) / "stage"
-                with mock.patch.object(release, "ROOT", root):
+                mesher_root = root / "integrations" / "splat_mesh"
+                with mock.patch.object(release, "ROOT", root), \
+                     mock.patch.object(splat_mesh_client, "ROOT", mesher_root):
+                    for platform_target in release.MESHER_TARGETS:
+                        executable = splat_mesh_client.executable_path(platform_target)
+                        executable.parent.mkdir(parents=True)
+                        executable.write_bytes(platform_target.encode("ascii"))
+                        executable.with_name("LICENSE.txt").write_text("test license", encoding="utf-8")
+                        executable.with_name("revision.txt").write_text(
+                            release.UPSTREAM_REVISION + "\n", encoding="utf-8",
+                        )
+                    selected = splat_mesh_client.executable_path(target)
                     release.stage_extension(stage, target, wheel)
+                    selected.with_name("revision.txt").write_text("wrong revision\n", encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "Missing pinned Rust mesher"):
+                        release.stage_extension(Path(temporary) / "wrong-revision", target, wheel)
+                staged_bin = stage / "integrations" / "splat_mesh" / "bin"
+                self.assertEqual(
+                    {path.relative_to(staged_bin).as_posix()
+                     for path in staged_bin.rglob("*") if path.is_file()},
+                    {f"{target}/{selected.name}", f"{target}/LICENSE.txt", f"{target}/revision.txt"},
+                )
+                self.assertEqual((stage / selected.relative_to(root)).read_bytes(), target.encode("ascii"))
                 data = tomllib.loads((stage / "blender_manifest.toml").read_text())
                 self.assertEqual(data["platforms"], [target])
                 self.assertEqual(data["wheels"], ["./wheels/" + wheel.name])

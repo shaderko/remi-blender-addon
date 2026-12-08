@@ -1,4 +1,4 @@
-"""Import a generated, vertex-colored surface into the current scene."""
+"""Import generated geometry, with optional vertex colors, into the current scene."""
 from pathlib import Path
 
 import bpy

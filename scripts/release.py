@@ -18,6 +18,15 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from integrations.splat_mesh.client import UPSTREAM, UPSTREAM_REVISION, executable_path as mesher_path
+
+MESHER_TARGETS = {
+    "macos-arm64": "aarch64-apple-darwin",
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "linux-x64": "x86_64-unknown-linux-gnu",
+}
+
 NATIVE_MODULES = {
     "features/retopology/instant_meshes": "_remi_instant_meshes",
     "features/uv/engine": "_remi_uv_packer",
@@ -156,6 +165,44 @@ def run(*command, **kwargs):
     subprocess.run([str(arg) for arg in command], check=True, **kwargs)
 
 
+def build_splat_mesher(target):
+    """Build only the pinned Rust core; no Python wheel or adaptive fallback."""
+    triple = MESHER_TARGETS[target]
+    destination = mesher_path(target)
+    with tempfile.TemporaryDirectory(prefix="remi-splat-mesh-") as directory:
+        checkout = Path(directory) / "source"
+        run("git", "init", "-q", checkout)
+        run("git", "-C", checkout, "fetch", "--depth=1", UPSTREAM, UPSTREAM_REVISION)
+        run("git", "-C", checkout, "checkout", "--detach", UPSTREAM_REVISION)
+        target_dir = Path(directory) / "target"
+        environment = os.environ.copy()
+        if target == "macos-arm64":
+            environment["MACOSX_DEPLOYMENT_TARGET"] = "11.0"
+        run("cargo", "build", "--release", "--locked", "--bin", "splat-mesh", "--target", triple,
+            "--target-dir", target_dir, cwd=checkout / "rust", env=environment)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        replacement = destination.with_name(destination.stem + ".new" + destination.suffix)
+        shutil.copy2(target_dir / triple / "release" / destination.name, replacement)
+        if target != "windows-x64":
+            replacement.chmod(0o755)
+        if target == "macos-arm64":
+            run("codesign", "--force", "--sign", "-", replacement)
+        run(replacement, "--version")
+        replacement.replace(destination)
+        shutil.copy2(checkout / "LICENSE", destination.with_name("LICENSE.txt"))
+        destination.with_name("revision.txt").write_text(UPSTREAM_REVISION + "\n", encoding="utf-8")
+    return destination
+
+
+def packaged_mesher(target):
+    binary = mesher_path(target)
+    license_file, revision = binary.with_name("LICENSE.txt"), binary.with_name("revision.txt")
+    if not binary.is_file() or not license_file.is_file() or not revision.is_file() \
+            or revision.read_text(encoding="utf-8").strip() != UPSTREAM_REVISION:
+        raise RuntimeError(f"Missing pinned Rust mesher for {target}. Run the native or mesher command first.")
+    return binary, license_file, revision
+
+
 def build_native(target):
     if sys.version_info[:2] != (3, 13):
         raise RuntimeError("Build native modules with CPython 3.13 (Blender's Python ABI)")
@@ -185,8 +232,7 @@ def build_native(target):
             if target == "macos-arm64":
                 run("codesign", "--force", "--sign", "-", replacement)
             replacement.replace(destination)
-
-
+    build_splat_mesher(target)
 
 
 def native_file(root, directory, module, target):
@@ -208,6 +254,8 @@ def stage_extension(stage, target, wheel):
         "dist", "scripts", "tests", "native", "Makefile", "weppy-project-sync", "models", "generations")
     def ignored(directory, names):
         result = set(excluded(directory, names))
+        if Path(directory) == ROOT / "integrations/splat_mesh":
+            result.add("bin")
         # These are pinned Python model definitions, not downloaded weights.
         if Path(directory) == ROOT / "integrations/idol/vendor/idol":
             result.discard("models")
@@ -215,6 +263,10 @@ def stage_extension(stage, target, wheel):
     shutil.copytree(ROOT, stage, ignore=ignored)
     for source in native:
         shutil.copy2(source, stage / source.relative_to(ROOT))
+    for source in packaged_mesher(target):
+        destination = stage / source.relative_to(ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
     shutil.copy2(wheel, stage / "wheels" / wheel.name)
     content = (ROOT / "blender_manifest.toml").read_text(encoding="utf-8")
     content = re.sub(r"(?m)^platforms = \[[^]]*\]", f'platforms = ["{target}"]', content)
@@ -239,12 +291,12 @@ def verify_archive(artifact, target):
         if any(name.startswith("models/") or name.endswith((".pt", ".safetensors", ".onnx"))
                for name in archive.namelist()):
             raise RuntimeError("Model weights must be downloaded, not shipped in the extension")
-        required_surface = {"integrations/splat_mesh/client.py",
-                            "integrations/splat_mesh/runtime.py",
-                            "integrations/splat_mesh/splatmesh_worker.py",
-                            "integrations/splat_mesh/requirements-splatmesh.txt"}
-        if not required_surface.issubset(archive.namelist()):
-            raise RuntimeError("Archive is missing packaged splat-to-mesh modules")
+        mesher_files = {p.relative_to(ROOT).as_posix() for p in packaged_mesher(target)}
+        entries = set(archive.namelist())
+        binaries = {name for name in entries if name.startswith("integrations/splat_mesh/bin/") and not name.endswith("/")}
+        if binaries != mesher_files or not {"integrations/splat_mesh/client.py",
+                "integrations/splat_mesh/runtime.py", "integrations/splat_mesh/settings.py"}.issubset(entries):
+            raise RuntimeError("Archive is missing the pinned Rust mesher or contains foreign mesher binaries")
         if not {"features/remesh/lods.py", "features/remesh/textured_exchange.py",
                 "features/board/lods.py"}.issubset(archive.namelist()):
             raise RuntimeError("Archive is missing in-Blender shared-texture LOD generation")
@@ -388,19 +440,21 @@ def installed_ui_smoke(blender, artifact, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("fetch", "native", "build", "build-install", "smoke", "smoke-ui", "check"))
+    parser.add_argument("command", choices=("fetch", "native", "mesher", "build", "build-install", "smoke", "smoke-ui", "check"))
     parser.add_argument("--blender", help="Blender executable (default: discover local installation)")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--artifact", type=Path)
     args = parser.parse_args()
     target = host_platform()
-    if args.command not in {"fetch", "native"}:
+    if args.command not in {"fetch", "native", "mesher"}:
         args.blender = find_blender(args.blender)
         print(f"Using Blender: {args.blender}", flush=True)
     if args.command == "fetch":
         print(fetch_wheel(target))
     elif args.command == "native":
         build_native(target)
+    elif args.command == "mesher":
+        print(build_splat_mesher(target))
     elif args.command == "smoke":
         if args.artifact is None:
             parser.error("smoke requires --artifact")

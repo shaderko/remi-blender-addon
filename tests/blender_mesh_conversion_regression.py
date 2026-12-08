@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import json
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
@@ -210,27 +211,72 @@ try:
         settings_layout = Layout()
         Remi_PT_GenerationSettings.draw(SimpleNamespace(layout=settings_layout), bpy.context)
         settings = bpy.context.scene.remi_generation
-        assert settings.mesh_quality == "DENSE"
+        assert settings.mesh_resolution == 192
+        assert settings.mesh_target_vertices == 150_000
+        assert settings.mesh_size_normalize and settings.mesh_min_component_faces == 500
+        assert settings.mesh_taubin_iterations == 6 and abs(settings.mesh_level - 0.05) < 1e-5
         assert hasattr(settings, "python")
         assert not hasattr(settings, "surface_tools")
         assert settings.mesh_output
 
+        # Drive the actual queued board entry point through the pinned binary.
+        from remi.features.board.assets import Asset, Catalog
+        from remi.features.board.jobs import Runner
+        from remi.integrations.splat_mesh.client import executable_path
+        from remi.integrations.splat_mesh.settings import MeshSettings
+        if executable_path().is_file():
+            catalog = Catalog()
+            source = directory / "board-source.npz"
+            board_arrays = arrays()
+            board_arrays["positions"][2, 2] = 0.2
+            save(source, board_arrays)
+            parent = Asset("gaussian-source", "SPLAT", artifact=str(source))
+            catalog.assets[parent.id] = parent
+            settings.mesh_resolution = 64
+            settings.mesh_min_component_faces = 0
+            settings.mesh_size_normalize = False
+            settings.mesh_taubin_iterations = 0
+            settings.mesh_target_vertices = 7500
+            chosen = MeshSettings.from_blender(settings).snapshot()
+            card = catalog.derive(parent.id, "MESH", "CREATE_MESH",
+                                  {"output": str(directory / "board"), "mesh": chosen})
+            settings.mesh_resolution = 128
+            settings.mesh_target_vertices = 15000
+            runner = Runner()
+            runner.start(bpy.context, catalog, card)
+            try:
+                assert runner.job.process.wait(timeout=45) == 0, (runner.job.directory / "worker.log").read_text()
+                runner.tick(bpy.context, catalog)
+                assert card.state == "READY", card.status
+                report = json.loads((Path(card.artifact).parent / "report.json").read_text())
+                assert report["settings"]["resolution"] == 64
+                assert report["settings"]["size_normalize"] is False
+                assert report["settings"]["target_vertices"] == 7500
+                assert report["target_vertices"] == 7500
+                assert report["triangles"] > 0
+                assert parent.state == "READY" and Path(parent.artifact).exists()
+                assert not state.mesh_busy
+            finally:
+                runner.close(bpy.context, catalog)
+
         # Client validation must fail before spawning a process.
         with mock.patch("remi.integrations.splat_mesh.client.subprocess.Popen") as spawn:
             try:
-                MeshJob.start(python=sys.executable, archive=directory / "missing.npz", output=directory)
+                MeshJob.start(archive=directory / "missing.npz", output=directory)
             except ValueError as exc:
                 assert "not found" in str(exc)
             else:
                 raise AssertionError("missing archive accepted")
             spawn.assert_not_called()
-        with mock.patch("remi.integrations.splat_mesh.client.subprocess.Popen") as spawn:
+        with (mock.patch("remi.integrations.splat_mesh.client.subprocess.Popen") as spawn,
+              mock.patch("remi.integrations.splat_mesh.client.executable_path",
+                         return_value=directory / "missing-mesher")):
             try:
-                MeshJob.start(python=directory / "missing-python.exe", archive=ephemeral, output=directory)
+                MeshJob.start(archive=ephemeral, output=directory)
             except ValueError as exc:
-                assert "Python" in str(exc)
+                assert "Rust mesher is missing" in str(exc)
             else:
-                raise AssertionError("missing Python accepted")
+                raise AssertionError("missing mesher accepted")
             spawn.assert_not_called()
 
         temporary = directory / "mesh-source.npz"

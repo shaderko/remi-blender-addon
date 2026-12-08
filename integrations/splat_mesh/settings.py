@@ -3,7 +3,11 @@ from dataclasses import asdict, dataclass
 import math
 
 
-MESH_FIELDS = ("resolution", "level", "size_normalize", "min_component_faces", "taubin_iterations")
+MESH_FIELDS = (
+    "resolution", "level", "target_vertices", "size_normalize",
+    "min_component_faces", "taubin_iterations",
+)
+MAX_TARGET_VERTICES = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -13,12 +17,14 @@ class MeshSettings:
     size_normalize: bool = True
     min_component_faces: int = 500
     taubin_iterations: int = 6
+    target_vertices: int = 150_000
 
     def __post_init__(self):
         options = (
             ("resolution", self.resolution, 32, 512),
             ("minimum component faces", self.min_component_faces, 0, 100000),
             ("smoothing iterations", self.taubin_iterations, 0, 30),
+            ("target vertices", self.target_vertices, 0, MAX_TARGET_VERTICES),
         )
         for name, value, minimum, maximum in options:
             if type(value) is not int or not minimum <= value <= maximum:
@@ -46,4 +52,5 @@ class MeshSettings:
             "--size-normalize" if self.size_normalize else "--no-size-normalize",
             "--min-component-faces", str(self.min_component_faces),
             "--taubin", str(self.taubin_iterations),
+            "--target-vertices", str(self.target_vertices),
         ]

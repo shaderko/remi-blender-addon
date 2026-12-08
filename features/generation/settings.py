@@ -9,7 +9,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from bpy.types import PropertyGroup
 
 from ...integrations.triposplat.download import DEFAULT_MODEL_BASE
-from ...integrations.splat_mesh.settings import MeshSettings
+from ...integrations.splat_mesh.settings import MAX_TARGET_VERTICES, MeshSettings
 
 
 def _configuration_defaults():
@@ -163,6 +163,9 @@ class RemiGenerationSettings(PropertyGroup):
     mesh_min_component_faces: IntProperty(
         name="Minimum Component Faces", default=MeshSettings.min_component_faces, min=0, max=100000,
         description="Remove disconnected pieces smaller than this triangle count; zero keeps them")
+    mesh_target_vertices: IntProperty(
+        name="Target Vertices", default=MeshSettings.target_vertices, min=0, max=MAX_TARGET_VERTICES,
+        description="Best-effort output vertex target after extraction; zero disables simplification")
     mesh_taubin_iterations: IntProperty(
         name="Smoothing Iterations", default=MeshSettings.taubin_iterations, min=0, max=30,
         description="Smooth the surface without major shrinkage; zero keeps the extracted shape")

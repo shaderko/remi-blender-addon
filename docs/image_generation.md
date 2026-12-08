@@ -193,9 +193,11 @@ The platform-specific Remi extension includes a Rust CPU executable for
 **Create Mesh**, separate from the external Python used by local generation
 models. It runs locally on the active Gaussian splat or a completed 3D source
 card. Choose resolution (32–512), surface threshold (0.001–0.999), size
-normalization, minimum component faces (0–100,000), and smoothing (0–30 iterations)
-in the board’s Create Mesh settings. Each queued mesh keeps its settings.
-Higher resolutions can use considerably more memory.
+normalization, minimum component faces (0–100,000), smoothing (0–30 iterations),
+and target vertices in the board’s Create Mesh settings. The default 150,000
+vertex target simplifies after extraction and is best-effort; 0 disables it.
+Each queued mesh keeps its settings. Higher resolutions can use considerably
+more memory regardless of the vertex target.
 
 Select a 3D card and click **Create Mesh**. The resulting mesh has geometry
 only; use **Texture Mesh** to bake the source appearance. Neither asset is

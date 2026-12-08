@@ -60,13 +60,16 @@ class WorkerFormatTests(unittest.TestCase):
             {"resolution": 513}, {"resolution": 31}, {"resolution": True},
             {"level": float("nan")}, {"level": 1.0}, {"size_normalize": 1},
             {"min_component_faces": -1}, {"taubin_iterations": 31},
+            {"target_vertices": -1}, {"target_vertices": 2_000_001}, {"target_vertices": True},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 MeshSettings(**invalid)
-        settings = MeshSettings(resolution=64, taubin_iterations=0, size_normalize=False)
+        settings = MeshSettings(resolution=64, taubin_iterations=0, size_normalize=False, target_vertices=0)
         snapshot = settings.snapshot()
         snapshot["resolution"] = 192
         self.assertIn("--no-size-normalize", settings.cli_args())
+        self.assertEqual(MeshSettings().target_vertices, 150_000)
+        self.assertEqual(settings.cli_args()[-2:], ["--target-vertices", "0"])
         self.assertEqual(settings.resolution, 64)
 
     @unittest.skipUnless(executable_path().is_file(), "build the pinned Rust executable first")

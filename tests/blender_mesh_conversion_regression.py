@@ -212,6 +212,7 @@ try:
         Remi_PT_GenerationSettings.draw(SimpleNamespace(layout=settings_layout), bpy.context)
         settings = bpy.context.scene.remi_generation
         assert settings.mesh_resolution == 192
+        assert settings.mesh_target_vertices == 150_000
         assert settings.mesh_size_normalize and settings.mesh_min_component_faces == 500
         assert settings.mesh_taubin_iterations == 6 and abs(settings.mesh_level - 0.05) < 1e-5
         assert hasattr(settings, "python")
@@ -235,10 +236,12 @@ try:
             settings.mesh_min_component_faces = 0
             settings.mesh_size_normalize = False
             settings.mesh_taubin_iterations = 0
+            settings.mesh_target_vertices = 7500
             chosen = MeshSettings.from_blender(settings).snapshot()
             card = catalog.derive(parent.id, "MESH", "CREATE_MESH",
                                   {"output": str(directory / "board"), "mesh": chosen})
             settings.mesh_resolution = 128
+            settings.mesh_target_vertices = 15000
             runner = Runner()
             runner.start(bpy.context, catalog, card)
             try:
@@ -248,6 +251,8 @@ try:
                 report = json.loads((Path(card.artifact).parent / "report.json").read_text())
                 assert report["settings"]["resolution"] == 64
                 assert report["settings"]["size_normalize"] is False
+                assert report["settings"]["target_vertices"] == 7500
+                assert report["target_vertices"] == 7500
                 assert report["triangles"] > 0
                 assert parent.state == "READY" and Path(parent.artifact).exists()
                 assert not state.mesh_busy

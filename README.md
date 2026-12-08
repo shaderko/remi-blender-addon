@@ -384,9 +384,10 @@ imports lossless splat data with a
 **native Gaussian point cloud on Blender 5.3**. **Create Mesh** uses the
 bundled local Rust CPU mesher; there is no separate Python setup for this step.
 Open Create Mesh settings to adjust resolution, surface threshold, size
-normalization, minimum component faces, and smoothing. The result is a separate
+normalization, minimum component faces, smoothing, and a best-effort vertex
+target (150,000 by default; 0 disables simplification). The result is a separate
 untextured mesh card. Use **Texture Mesh** for appearance baking. This does not change the
-working scene or automatically reducing geometry. Each 3D card
+working scene. Each 3D card
 keeps its own result; multiple models in one file are supported without an
 archive cache. This is a
 lossy approximation of the splats, not a native splat render. The external

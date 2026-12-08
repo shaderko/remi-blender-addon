@@ -12,7 +12,7 @@ from .runtime import sha256, terminate_tree, write_json
 from .settings import MeshSettings
 
 UPSTREAM = "https://github.com/shaderko/remi-splat-mesh"
-UPSTREAM_REVISION = "640ad5ee8d85ac3db460c7d1db0fae05515676a4"
+UPSTREAM_REVISION = "3b41b65049e23101f2514c5fa429893bbf1016aa"
 ROOT = Path(__file__).resolve().parent
 PARTIAL_MESH = "mesh.partial.ply"
 PARTIAL_REPORT = "report.partial.json"
@@ -113,6 +113,8 @@ class MeshJob:
             triangles = int(re.search(rb"(?m)^element face (\d+)$", header)[1])
             if (not header.startswith(b"ply\nformat binary_little_endian 1.0\n")
                     or not vertices > 0 or not triangles > 0 or not remainder
+                    or report.get("vertices") != vertices
+                    or report.get("target_vertices") != self.settings.target_vertices
                     or report.get("triangles") != triangles
                     or report.get("resolution") != self.settings.resolution
                     or report.get("level") != self.settings.level

@@ -1,6 +1,6 @@
 <p align="center">
 
-Latest beta: [2.7.0-beta.21 — Shared board positions and package mesher](docs/releases/2.7.0-beta.21.md).
+[2.7.0-beta.24 — Board sharing and recovery](docs/releases/2.7.0-beta.24.md)
 Requires Blender 5.3; release packages target macOS arm64 and Windows x64.
 
   <img src="assets/remi_logo.png" alt="Remi" width="150">

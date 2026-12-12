@@ -56,6 +56,8 @@ TESTS = (
     "blender_image_generation_regression.py",
     "blender_codex_image_regression.py",
     "blender_cloud_generation_regression.py",
+    "blender_board_cloud_delta_regression.py",
+    "blender_board_generation_reopen_regression.py",
     "blender_integrated_api_generation_regression.py",
     "blender_cloud_auth_regression.py",
     "blender_cloud_sync_responsiveness.py",

@@ -78,11 +78,16 @@ BOARD = None
 _native_drop_override = None
 
 
+def board_ready(context, operator=None, *, fast=False):
+    """Reject delayed dialogs from an earlier catalog, even after switching back."""
+    from ..cloud.board_sync import can_edit
+    return (can_edit(context, BOARD, fast=fast)
+            and getattr(operator, "_source_catalog", BOARD.catalog) is BOARD.catalog)
+
+
 def gallery_entries(context):
     if context.scene.get("remi_cloud_board_scope"):
-        from ..cloud.board_sync import current,scope
-        value=current(context)
-        if value and context.scene.get("remi_cloud_board_scope")==scope(value):return []
+        return []
     try:
         settings = context.scene.remi_image
         state = context.window_manager.remi_image
@@ -823,7 +828,11 @@ class Board:
         return self.scales.get(path, 1.0)
 
     def card_rect(self, path):
-        x, y = self.positions.get(path, (0.0, 0.0))
+        # Remote drags affect drawing and hit testing only. An unrelated save,
+        # upload or layout change must never persist another device's preview.
+        sync = getattr(self, "cloud_sync", None)
+        preview = sync.previews.get(path) if sync is not None else None
+        x, y = preview[0] if preview and path not in self.dragging_positions else self.positions.get(path, (0.0, 0.0))
         scale = self.scale_of(path)
         return (
             x * self.zoom + self.pan[0],
@@ -1460,10 +1469,12 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 
 def import_image_file(context, source):
     """Register an external image on the board by giving it a gallery job."""
+    if not board_ready(context) or context.scene != BOARD.scene:
+        return None
     source = Path(str(source))
     if not source.is_file():
         return None
-    output = Path(bpy.path.abspath(context.scene.remi_image.output))
+    output = Path(layout_key(context))
     try:
         output.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -1507,6 +1518,8 @@ def incoming_folder(context):
 
 def drain_incoming(context):
     """Import anything dropped into the watched folder."""
+    if not board_ready(context):
+        return 0
     folder = incoming_folder(context)
     if folder is None:
         return 0
@@ -1552,7 +1565,7 @@ def paste_image(context):
 def start_splat(context):
     """Queue one separately identified 3D asset per selected image."""
     board = BOARD
-    if board is None:
+    if not board_ready(context):
         return False
     parents = [asset for asset in board.catalog.assets.values()
                if asset.id in board.selected and asset.kind == "IMAGE"
@@ -1573,6 +1586,8 @@ def create_meshes(context, identifiers):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     wanted = set(identifiers)
     targets = [asset for asset in board.catalog.assets.values()
                if asset.id in wanted and asset.kind == "SPLAT"
@@ -1681,6 +1696,8 @@ def duplicate_assets(context, identifiers):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     wanted = set(identifiers)
     targets = [asset for asset in board.catalog.assets.values()
                if asset.id in wanted and asset.state == "READY" and not asset.hidden]
@@ -1812,6 +1829,8 @@ def add_selected_objects(context):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     if context.mode != "OBJECT":
         raise ValueError("Switch to Object Mode first")
     if context.scene != board.scene:
@@ -1890,6 +1909,8 @@ def queue_texture(context, mesh_id, source_id=None):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     parent = board.catalog.assets.get(mesh_id)
     if parent is None or parent.kind != "MESH" or parent.state != "READY" or parent.hidden:
         raise ValueError("Choose a completed mesh card")
@@ -2323,10 +2344,14 @@ def save_layout(context):
         return
     organizing.sync_anchors(board)
     model = organizer(board)
+    saved_positions = board.positions
+    active_drag = board.card_drag or board.group_drag
+    if active_drag:
+        saved_positions = {**saved_positions, **active_drag.get("positions", {})}
     payload = {
         "positions": {
             str(item): [round(float(pos[0]), 2), round(float(pos[1]), 2)]
-            for item, pos in board.positions.items()
+            for item, pos in saved_positions.items()
             if not str(item).startswith("pending")
         },
         "scales": {
@@ -2612,6 +2637,9 @@ class REMI_BOARD_OT_run(Operator):
         board = BOARD
         if board is None or board is not self._board:
             return {"CANCELLED"}
+        if not board_ready(context, fast=True):
+            self._release_input(board)
+            return {"PASS_THROUGH"}
         area = board_area(board, context.window)
         region = window_region(area) if area is not None else None
         if region is None:
@@ -2682,24 +2710,7 @@ class REMI_BOARD_OT_run(Operator):
             return {"RUNNING_MODAL"}
 
         if event.type == "ESC" and event.value == "PRESS":
-            if board.card_drag is not None and "positions" in board.card_drag:
-                drag = board.card_drag
-                organizing.cancel_drag(board, drag)
-                board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
-                end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
-                self._release_input(board)
-                save_layout(context)
-                self._redraw(context)
-                return {"RUNNING_MODAL"}
-            if board.card_drag is not None and board.texture_drop is not None:
-                drag = board.card_drag
-                board.positions[drag["path"]] = list(drag["origin"])
-                board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
-                end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
+            if board.card_drag is not None:
                 self._release_input(board)
                 save_layout(context)
                 self._redraw(context)
@@ -2785,9 +2796,10 @@ class REMI_BOARD_OT_run(Operator):
                 position = board.positions.get(drag["path"])
                 if position is not None:
                     board.move_selected(drag["path"], nx - position[0], ny - position[1])
+                board.texture_drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
+                if position is not None:
                     from ..cloud.board_sync import live as live_moves
                     live_moves(context, drag.get("targets") or [drag["path"]])
-                board.texture_drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
                 board.group_drop = None if board.texture_drop is not None else organizing.drop_target(board, drag, mx, my)
             elif board.pan_drag is not None:
                 board.last_navigation = time.monotonic()
@@ -2999,21 +3011,26 @@ class REMI_BOARD_OT_run(Operator):
                 return {"RUNNING_MODAL"}
             drag = board.card_drag
             drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
+            if drag and board.texture_drop and not event.ctrl and not drag.get("move_only"):
+                if not drop or drop["target"] != board.texture_drop["target"]:
+                    # A peer moved or removed the hovered mesh before release.
+                    self._release_input(board)
+                    self._redraw(context)
+                    return {"RUNNING_MODAL"}
             board.texture_drop = None
             board.group_drop = None
             if drop is not None:
                 board.positions[drag["path"]] = list(drag["origin"])
                 board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
+                from ..cloud.board_sync import end_live
                 end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
                 board.card_drag = None
                 board.last_click = (None, 0.0)
                 try:
                     queue_texture(context, drop["target"], drop["source"])
                 except (ValueError, OSError) as exc:
                     self.report({"WARNING"}, str(exc))
-                # Commit the restored origin even when queueing raised.
+                # The texture request leaves the original layout unchanged.
                 save_layout(context)
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
@@ -3066,6 +3083,10 @@ class REMI_BOARD_OT_run(Operator):
 
     @staticmethod
     def _release_input(board):
+        drag = board.card_drag or board.group_drag
+        if drag:
+            organizing.cancel_drag(board, drag)
+        targets = list(getattr(board, "dragging_positions", ()))
         board.focused = False
         board.pan_drag = board.card_drag = board.resize_drag = None
         board.group_drag = None
@@ -3079,7 +3100,7 @@ class REMI_BOARD_OT_run(Operator):
         getattr(board, "dragging_positions", set()).clear()
         try:
             from ..cloud.board_sync import end_live
-            end_live(bpy.context)
+            end_live(bpy.context, targets)
         except Exception:
             pass
 
@@ -3094,7 +3115,7 @@ class REMI_BOARD_OT_run(Operator):
 def submit_current(context):
     """Queue whatever is typed in the board's composer."""
     board = BOARD
-    if board is None:
+    if not board_ready(context):
         return False
     text = board.composer.strip()
     if not text:
@@ -3145,7 +3166,9 @@ def board_tick():
         return None
     if board.orbit_drag is not None:
         return 1/120
-    animated = board.texture_drop is not None or bool(board.texture_effects)
+    sync = getattr(board, "cloud_sync", None)
+    animated = ((sync is not None and bool(sync.previews))
+                or board.texture_drop is not None or bool(board.texture_effects))
     return 1/30 if animated and board_area(board) is not None else 0.1
 
 
@@ -3170,7 +3193,7 @@ def advance_board(context):
                     board.order.append(asset.id)
             save_layout(context)
             changed = True
-        if not state.busy and board.ticks % 3 == 0:
+        if not state.busy and board.ticks % 3 == 0 and board_ready(context):
             entries = gallery_entries(context)
             if len(entries) > board.known:
                 board.reload(context)
@@ -3262,11 +3285,21 @@ class REMI_BOARD_OT_delete(Operator):
         selected = BOARD.selected if not self.path or self.path in BOARD.selected else {self.path}
         return [identifier for identifier in BOARD.order if identifier in selected and identifier in BOARD.catalog.assets]
 
+    def can_delete(self, targets):
+        from ..cloud.board_sync import active_cloud_job
+        if any(active_cloud_job(BOARD.catalog.assets[key]) for key in targets):
+            self.report({"WARNING"}, "Wait for the shared jobs to finish before deleting these cards")
+            return False
+        return bool(targets)
+
     def invoke(self, context, event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if BOARD is not None and not self.path and getattr(BOARD, "group_selected", set()):
             return bpy.ops.remi_board.ungroup()
         targets = self.targets()
-        if not targets:
+        if not self.can_delete(targets):
             return {"CANCELLED"}
         return context.window_manager.invoke_confirm(
             self,
@@ -3278,22 +3311,29 @@ class REMI_BOARD_OT_delete(Operator):
         )
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         board = BOARD
         if board is not None and not self.path and getattr(board, "group_selected", set()):
             return bpy.ops.remi_board.ungroup()
         targets = self.targets()
-        if board is None or not targets:
+        if board is None or not self.can_delete(targets):
             return {"CANCELLED"}
+        from ..cloud.board_sync import get_sync, marker
         shared = {str(Path(value).resolve()) for identifier, asset in board.catalog.assets.items()
                   if identifier not in targets for value in asset.files()}
         errors, kept, removed = [], set(), 0
         for identifier in targets:
             asset = board.catalog.assets[identifier]
+            cloud = marker(asset).get("card_id")
+            if cloud and not get_sync(board).request_delete(context, asset, self.delete_files):
+                errors.append("Could not queue the shared deletion")
+                continue
             board.runner.cancel(context, board.catalog, identifier)
             board.unload_preview(identifier)
             board.release_texture(identifier)
             failed = False
-            if self.delete_files:
+            if self.delete_files and not cloud:
                 for value in asset.files():
                     path = Path(value).resolve()
                     if str(path) in shared:
@@ -3450,6 +3490,9 @@ class REMI_BOARD_OT_create_mesh(Operator):
                 and asset.state == "READY" and not asset.hidden]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Choose completed 3D source cards")
             return {"CANCELLED"}
@@ -3464,6 +3507,8 @@ class REMI_BOARD_OT_create_mesh(Operator):
         self.layout.label(text="Runs locally, outside the current scene", icon="INFO")
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         try:
             create_meshes(context, [asset.id for asset in self.targets()])
         except Exception as exc:
@@ -3490,6 +3535,9 @@ class REMI_BOARD_OT_create_textured_mesh(Operator):
                 and texture_source(board, asset) is not None]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Link a 3D source to the selected mesh(es) first")
             return {"CANCELLED"}
@@ -3512,6 +3560,8 @@ class REMI_BOARD_OT_create_textured_mesh(Operator):
         self.layout.label(text="The mesh and 3D cards stay unchanged", icon="INFO")
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         try:
             queue_textures(context, [asset.id for asset in self.targets()])
         except (ValueError, OSError) as exc:
@@ -3526,6 +3576,8 @@ class REMI_BOARD_OT_unlink_texture(Operator):
     asset_id: StringProperty()
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         asset = BOARD.catalog.assets.get(self.asset_id) if BOARD is not None else None
         if asset is None:
             return {"CANCELLED"}
@@ -3552,6 +3604,9 @@ class REMI_BOARD_OT_run_flow(Operator):
                 and asset.state == "READY" and not asset.hidden]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Choose completed mesh cards")
             return {"CANCELLED"}
@@ -3566,6 +3621,8 @@ class REMI_BOARD_OT_run_flow(Operator):
         draw_flow_controls(self.layout, context, include_run=False)
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         board = BOARD
         targets = self.targets()
         if board is None or not targets:
@@ -3709,7 +3766,11 @@ class REMI_BOARD_MT_image(Menu):
             op.action, op.asset_id = "details", identifier
         layout.separator()
         count = len(BOARD.selected) if identifier in BOARD.selected else 1
-        layout.operator("remi_board.delete", text=f"Delete {count} Selected Card(s) and Files", icon="TRASH").path = identifier
+        from ..cloud.board_sync import active_cloud_job
+        row = layout.row()
+        targets = BOARD.selected if identifier in BOARD.selected else {identifier}
+        row.enabled = not any(active_cloud_job(BOARD.catalog.assets[key]) for key in targets if key in BOARD.catalog.assets)
+        row.operator("remi_board.delete", text=f"Delete {count} Selected Card(s) and Files", icon="TRASH").path = identifier
 
 
 class REMI_BOARD_OT_create(Operator):
@@ -3757,12 +3818,7 @@ def stop_board(*, save=True):
     if board is None:
         return
     board.runner.close(bpy.context, board.catalog)
-    board.dragging_positions.clear()
-    try:
-        from ..cloud.board_sync import end_live
-        end_live(bpy.context)
-    except Exception:
-        pass
+    REMI_BOARD_OT_run._release_input(board)
     if save:
         try:
             window = board_window(board)

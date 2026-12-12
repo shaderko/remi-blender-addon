@@ -28,6 +28,21 @@ def busy(context):
     return bool(context.window_manager.remi_image.busy or runtime.pending or (board and (getattr(board,"running",None) or getattr(board,"queue",None) or getattr(getattr(board,"runner",None),"job",None) is not None)))
 
 
+def switching():
+    return _requested is not None
+
+
+def request_switch(context,action,**payload):
+    global _requested
+    from ..board import canvas
+    state=context.window_manager.remi_cloud
+    value=runtime.status()
+    cid=runtime.workspace_command(action,state.base_url,expected_user_id=value.get("user_id"),**payload)
+    _requested=(cid,state.base_url,value.get("user_id"),runtime.workspace_status().get("worker"))
+    if canvas.BOARD is not None:
+        canvas.REMI_BOARD_OT_run._release_input(canvas.BOARD)
+
+
 def changed(self,context):
     global _updating,_requested
     if _updating:return
@@ -39,11 +54,19 @@ def changed(self,context):
         self.message="Finish the current generation before switching projects.";return
     try:
         if self.project!="LOCAL":
-            cid=runtime.workspace_command("switch",self.base_url,project_id=self.project)
-            _requested=(cid,self.project)
+            request_switch(context,"switch",project_id=self.project)
+        else:
+            from ..board import canvas
+            _requested=None
+            if canvas.BOARD is not None:
+                canvas.REMI_BOARD_OT_run._release_input(canvas.BOARD)
         if hasattr(context.scene,"remi_generation"):
             context.scene.remi_generation.backend="LOCAL" if self.project=="LOCAL" else "API"
-    except RuntimeError as error:self.message=str(error)
+    except (RuntimeError,OSError) as error:
+        _updating=True
+        try:self.project=old
+        finally:_updating=False
+        self.message=str(error)
 
 
 def selected_team(context):
@@ -62,7 +85,7 @@ class Remi_OT_CloudProject(Operator):
         if selected_team(context):self.layout.prop(self,"team")
     def execute(self,context):
         if not self.name.strip() or busy(context):return {"CANCELLED"}
-        runtime.workspace_command("create_project",context.window_manager.remi_cloud.base_url,name=self.name.strip(),team_id=selected_team(context) if self.team else None)
+        request_switch(context,"create_project",name=self.name.strip(),team_id=selected_team(context) if self.team else None)
         return {"FINISHED"}
 
 
@@ -73,7 +96,7 @@ class Remi_OT_CloudTeam(Operator):
     def invoke(self,context,_event):return context.window_manager.invoke_props_dialog(self,width=340)
     def execute(self,context):
         if not self.name.strip() or busy(context):return {"CANCELLED"}
-        runtime.workspace_command("create_team",context.window_manager.remi_cloud.base_url,name=self.name.strip())
+        request_switch(context,"create_team",name=self.name.strip())
         return {"FINISHED"}
 
 
@@ -139,9 +162,22 @@ def tick(context):
             context.window_manager.clipboard=receipt["invitation"];_seen_links.add(key)
             state.message="Team invitation link copied. Share it with the invited account."
     if _requested:
-        cid,wanted=_requested
-        if value.get("project_id")==wanted or cid in value.get("errors",{}):_requested=None
-        else:return
+        cid,base,user,worker=_requested
+        # A quick A → B → A can still show A while both switches are pending.
+        # Receipts are in memory. After a worker restart the durable outbox
+        # distinguishes an unfinished switch from a consumed one.
+        account=runtime.status()
+        if account.get("state")=="signed_out":
+            _requested=None
+            return
+        if base==state.base_url and user==account.get("user_id"):
+            if value.get("base_url")!=base or value.get("user_id")!=user:return
+            if cid not in value.get("receipts",()) and cid not in value.get("errors",{}):
+                from ...integrations.remi_cloud.workspace_worker import scope_key
+                from pathlib import Path
+                if worker==value.get("worker") or not value.get("ready") or not runtime.workspace_cache:return
+                if (Path(runtime.workspace_cache)/scope_key(base,user)/"outbox"/(cid+".json")).exists():return
+        _requested=None
     project_items(state,context)
     desired=value.get("project_id","default")
     if value.get("ready") and state.project!="LOCAL" and state.project!=desired:

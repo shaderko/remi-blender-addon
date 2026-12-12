@@ -218,9 +218,8 @@ def handle_event(context, board, event, mx, my):
             board.group_drag = None
             cards=list(board.dragging_positions)
             board.dragging_positions.clear()
-            from ..cloud.board_sync import end_live, force_positions
+            from ..cloud.board_sync import end_live
             end_live(context,cards)
-            force_positions(context,cards)
             _save(context, board)
             return True
         if event.type == "MOUSEMOVE":
@@ -317,6 +316,10 @@ class REMI_BOARD_OT_rename(Operator):
         return canvas.BOARD is not None and context.scene == canvas.BOARD.scene
 
     def invoke(self, context, _event):
+        from . import canvas
+        if not canvas.board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = canvas.BOARD.catalog
         board = _board()
         model = organizer(board)
         if not self.target:
@@ -335,6 +338,9 @@ class REMI_BOARD_OT_rename(Operator):
         return context.window_manager.invoke_props_dialog(self, width=380)
 
     def execute(self, context):
+        from . import canvas
+        if not canvas.board_ready(context, self):
+            return {"CANCELLED"}
         try:
             board = _board()
             rename(board, self.target, self.name)
@@ -362,10 +368,17 @@ class REMI_BOARD_OT_group(Operator):
         return board is not None and context.scene == board.scene and bool(board.selected or board.group_selected)
 
     def invoke(self, context, _event):
+        from . import canvas
+        if not canvas.board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = canvas.BOARD.catalog
         self.name = organizer(_board()).unique_name()
         return context.window_manager.invoke_props_dialog(self, width=380)
 
     def execute(self, context):
+        from . import canvas
+        if not canvas.board_ready(context, self):
+            return {"CANCELLED"}
         try:
             board = _board()
             create_group(board, self.name)
@@ -387,6 +400,9 @@ class REMI_BOARD_OT_ungroup(Operator):
         return canvas.BOARD is not None and context.scene == canvas.BOARD.scene
 
     def execute(self, context):
+        from . import canvas
+        if not canvas.board_ready(context, self):
+            return {"CANCELLED"}
         board = _board()
         model = organizer(board)
         targets = board.group_selected or {model.membership[card] for card in _cards(board) if card in model.membership}
@@ -407,6 +423,9 @@ class REMI_BOARD_OT_move_to_group(Operator):
         return REMI_BOARD_OT_group.poll(context)
 
     def execute(self, context):
+        from . import canvas
+        if not canvas.board_ready(context, self):
+            return {"CANCELLED"}
         try:
             board = _board()
             model = organizer(board)

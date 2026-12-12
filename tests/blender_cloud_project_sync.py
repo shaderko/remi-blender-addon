@@ -18,7 +18,7 @@ from remi.integrations.remi_cloud.protocol import CloudSession
 from remi.integrations.remi_cloud.workspace_worker import WorkspaceWorker
 from remi.integrations.remi_cloud.sdk.workspace import WorkspaceClient
 from remi.features.board import canvas,editing
-from remi.features.cloud import board_sync
+from remi.features.cloud import board_sync,projects
 
 base=os.environ['REMI_SYNC_TEST_API'];project=os.environ['REMI_SYNC_TEST_PROJECT']
 assert base.startswith('http://127.0.0.1:')
@@ -44,13 +44,14 @@ scene_before={o.name for o in scene.objects}
 def wait(predicate,timeout=20):
  deadline=time.monotonic()+timeout
  while time.monotonic()<deadline:
+  projects.tick(bpy.context)
   board_sync.tick(bpy.context)
   if predicate():return
   time.sleep(.04)
  raise AssertionError({'workspace':runtime.workspace_status(),'notice':board.cloud_sync.notice,'pending':board.cloud_sync.pending})
 try:
  wait(lambda:runtime.workspace_status().get('ready'))
- runtime.workspace_command('switch',base,project_id=project)
+ wm.remi_cloud.project=project
  wait(lambda:runtime.workspace_status().get('project_id')==project and board.cloud_sync.scope.endswith(project))
  cube=bpy.context.active_object
  assert cube and cube.type=='MESH'
@@ -61,6 +62,7 @@ try:
  asset=imported[0];identifier=asset.id
  wait(lambda:bool(board_sync.marker(asset).get('file_id')))
  first_file=board_sync.marker(asset)['file_id'];card_id=board_sync.marker(asset)['card_id']
+ original_bytes=Path(asset.artifact).read_bytes()
  remote=web.board();assert next(a for a in remote['inputs'] if a['id']==card_id)['file']['kind']=='mesh'
  assert len(scene.objects)==len(scene_before)
  board.positions[identifier]=[300.125,-420.25];canvas.save_layout(bpy.context)
@@ -68,6 +70,18 @@ try:
                  for key,value in board_sync.web_position(board.positions[identifier]).items()))
  web.patch({card_id:{'x':456.75,'y':-123.5}})
  wait(lambda:board.positions[identifier]==board_sync.local_position({'x':456.75,'y':-123.5}))
+ # A web preview affects the visible card, never Blender's saved position.
+ initial=web.board()["cards"][card_id]
+ member.send_board_move({card_id:{"x":333,"y":44,"baseRevision":initial["revision"]}})
+ wait(lambda:identifier in board.cloud_sync.previews)
+ expected=board_sync.local_position({"x":333,"y":44})
+ assert board.card_rect(identifier)[:2]==(expected[0]*board.zoom+board.pan[0],expected[1]*board.zoom+board.pan[1])
+ canvas.save_layout(bpy.context)
+ assert board.positions[identifier]==board_sync.local_position(initial)
+ assert card_id not in board.cloud_sync.dirty
+ member.send_board_move({card_id:{"x":initial["x"],"y":initial["y"],"baseRevision":initial["revision"]}})
+ wait(lambda:identifier not in board.cloud_sync.previews)
+ assert web.board()["cards"][card_id]==initial
  # A drag is an ephemeral per-card frame, not a durable board write.
  live=member.watch_board(timeout=10)
  assert next(live)['type']=='subscribed'
@@ -103,6 +117,15 @@ try:
  second=board_sync.marker(asset)['file_id'];assert second!=first_file
  assert next(a for a in web.board()['inputs'] if a['id']==card_id)['file']['id']==second
  assert Path(asset.native_artifact).suffix=='.blend' and Path(asset.native_artifact).is_file()
+ # Restore original bytes after the first revision has been retired.
+ restored=root/'restored.glb';restored.write_bytes(original_bytes)
+ asset.artifact=str(restored)
+ with bpy.context.temp_override(scene=scene,view_layer=scene.view_layers[0]):
+  canvas.save_layout(bpy.context)
+  wait(lambda:board_sync.marker(asset).get('file_id') not in (None,first_file,second))
+ restored_file=next(a for a in web.board()['inputs'] if a['id']==card_id)['file']
+ assert restored_file['id']==board_sync.marker(asset)['file_id']
+ assert Path(web.file(restored_file)).read_bytes()==original_bytes
  # Remote member deletion removes the shared board card, never scene objects.
  web.remove(card_id)
  with bpy.context.temp_override(scene=scene,view_layer=scene.view_layers[0]):

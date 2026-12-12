@@ -64,12 +64,16 @@ class BackendAuthTests(unittest.TestCase):
             signed_in = wait("signed_in")
             self.assertEqual(signed_in["user_id"], user_id)
             self.assertEqual(signed_in["email"], "blender@example.test")
-            self.assertFalse(signed_in["capabilities"]["enabled"])
-            self.assertIn("not enabled", signed_in["message"])
+            # HTTP-only fixture. Authentication remains usable when the
+            # generation WebSocket is unavailable.
+            self.assertNotIn("capabilities", signed_in)
+            self.assertIn("could not be checked", signed_in["message"])
             process.command("status", base + "/api/v1")
             self.assertTrue(wait("signed_in")["signed_in"])
             process.command("logout", base + "/api/v1")
-            self.assertFalse(wait("signed_out")["signed_in"])
+            signed_out = wait("signed_out")
+            self.assertFalse(signed_out["signed_in"])
+            self.assertEqual(signed_out["message"], "Signed out.")
             with request("/get-session", cookie=cookie) as response:
                 self.assertEqual(json.load(response)["user"]["id"], user_id)
             self.assertFalse(any("token" in key for key in signed_in))

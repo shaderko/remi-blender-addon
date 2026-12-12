@@ -410,10 +410,27 @@ class Remi_OT_AddImage(Operator, ImportHelper):
     def poll(cls, context):
         return can_generate(context)
 
+    def invoke(self, context, event):
+        from ..board import canvas
+        board = canvas.BOARD
+        if board is not None and not canvas.board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = board.catalog if board is not None else None
+        self._board_import = board is not None and canvas.board_area(board, context.window) == context.area
+        return ImportHelper.invoke(self, context, event)
+
     def execute(self, context):
+        from ..board import canvas
+        board = canvas.BOARD
+        catalog = board.catalog if board is not None else None
+        if (getattr(self, "_source_catalog", catalog) is not catalog
+                or board is not None and (context.scene != board.scene or not canvas.board_ready(context))):
+            self.report({"WARNING"}, "The board changed. Reopen Add Image in the selected project")
+            return {"CANCELLED"}
         settings = context.scene.remi_image
         state = context.window_manager.remi_image
-        output = Path(bpy.path.abspath(settings.output))
+        cloud = getattr(self, "_board_import", False) and board is not None and context.scene.get("remi_cloud_board_scope")
+        output = Path(canvas.layout_key(context) if cloud else bpy.path.abspath(settings.output))
         sources = []
         for item in getattr(self, "files", ()):
             path = Path(item.path)
@@ -470,6 +487,12 @@ class Remi_OT_AddImage(Operator, ImportHelper):
             state.status, state.status_kind = "No images were added", "ERROR"
             self.report({"ERROR"}, state.status)
             return {"CANCELLED"}
+        if cloud:
+            if board is not canvas.BOARD or board.catalog is not catalog or not canvas.board_ready(context):
+                return {"CANCELLED"}
+            for path in added:
+                board.add_image(path, consume_pending=False)
+            canvas.save_layout(context)
         state.selected = str(added[0])
         state.refresh_token += 1
         gallery.invalidate()

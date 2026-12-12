@@ -156,8 +156,11 @@ class CloudRequest:
             if x["operation"]=="generate_image":
                 if source is not None: raise ValueError
             else:
-                if not isinstance(source,dict) or set(source)!={"filename","content_type","bytes","sha256"}:
+                if not isinstance(source,dict) or set(source)-{"file_id"}!={"filename","content_type","bytes","sha256"}:
                     raise ValueError
+                if "file_id" in source:
+                    identifier(source["file_id"])
+                    if (self.directory/"upload.json").exists(): raise ValueError
                 if {"image/png":"input.png","image/jpeg":"input.jpg","image/webp":"input.webp"}.get(source["content_type"])!=source["filename"]:
                     raise ValueError
                 integer(source["bytes"],minimum=1);digest(source["sha256"])
@@ -167,8 +170,9 @@ class CloudRequest:
             raise CloudError("Cloud recovery requires the original API, signed-in account and intact request. Nothing was submitted.") from None
 
     @classmethod
-    def create(cls,session,output,operation,*,prompt=None,image=None,options=None,max_cost_eur=""):
+    def create(cls,session,output,operation,*,prompt=None,image=None,options=None,max_cost_eur="",cloud_source=None):
         if not session.profile: raise CloudError("Sign in to Remi Cloud first.")
+        user_id,project_id = session.profile["user_id"],getattr(session,"project_id",None)
         options=dict(options or {})
         cap=cost_micros(max_cost_eur)
         prompt=checked_spec(operation,prompt,options,cap)
@@ -180,13 +184,17 @@ class CloudRequest:
             body=read_file(image,INPUT_LIMIT,private=False)
             validate_input(body,content_type)
             source={"filename":{"image/png":"input.png","image/jpeg":"input.jpg","image/webp":"input.webp"}[content_type],"content_type":content_type,"bytes":len(body),"sha256":sha(body)}
+            # A local edit needs its own upload. For identical input, freeze
+            # the original ID so recovery cannot switch to another file.
+            if cloud_source is not None and digest(cloud_source["sha256"]) == source["sha256"]:
+                source["file_id"] = identifier(cloud_source["file_id"])
         if not isinstance(output,str) or not output.strip(): raise CloudError("Choose a local folder for Cloud results and recovery records.")
         root=Path(output).expanduser().resolve(strict=True)
         if not root.is_dir(): raise CloudError("Choose an existing local output folder.")
         request_id=str(uuid4());directory=root/("remi-cloud-"+request_id)
         directory.mkdir(mode=0o700);sync_directory(root)
         if source: put_once(directory/source["filename"],body)
-        put_json(directory/"request.json",{"version":1,"id":request_id,"base_url":session.base_url,"user_id":session.profile["user_id"],**({"project_id":session.project_id} if getattr(session,"project_id",None) else {}),"operation":operation,"prompt":prompt,"options":options,"max_cost_micros":cap,"source":source})
+        put_json(directory/"request.json",{"version":1,"id":request_id,"base_url":session.base_url,"user_id":user_id,**({"project_id":project_id} if project_id else {}),"operation":operation,"prompt":prompt,"options":options,"max_cost_micros":cap,"source":source})
         return cls(directory/"request.json",session)
 
     def input_bytes(self):
@@ -202,7 +210,9 @@ class CloudRequest:
 
     def payload(self):
         x=self.intent;ids=[]
-        if x["source"]:
+        if x["source"] and "file_id" in x["source"]:
+            ids=[x["source"]["file_id"]]
+        elif x["source"]:
             file=CloudFile.parse(get_json(self.directory/"upload.json"))
             source=x["source"]
             if (file.kind!="image" or file.sha256!=source["sha256"] or file.bytes!=source["bytes"] or file.content_type!=source["content_type"]):
@@ -221,14 +231,24 @@ class CloudRequest:
             raise CloudError("Cloud returned a job that does not match the saved request.")
         return job
 
+    def check_scope(self):
+        x=self.intent
+        if (self.session.base_url != x["base_url"] or not self.session.profile or
+                self.session.profile["user_id"] != x["user_id"] or
+                getattr(self.session,"project_id",None) != x.get("project_id")):
+            raise CloudError("Return to the original Cloud account and project before continuing.")
+
     def submit(self):
+        self.check_scope()
         if (self.directory/"job.json").exists(): return self.poll()
         caps=self.session.capabilities()
         if not caps["enabled"] or not caps["operations"][self.intent["operation"]] or not caps["inputModes"]["single"]:
             raise CloudError("Cloud generation is not enabled on this server. No new work was submitted.")
-        if self.intent["source"] and not (self.directory/"upload.json").exists():
-            source=self.intent["source"]
-            value=self.session.api("POST","/files?"+urlencode({"filename":source["filename"]}),body=self.input_bytes(),headers={"Content-Type":source["content_type"],"Idempotency-Key":self.key("upload")})
+        source=self.intent["source"]
+        project=self.intent.get("project_id") or "default"
+        if source and "file_id" not in source and not (self.directory/"upload.json").exists():
+            self.check_scope()
+            value=self.session.api("POST","/files?"+urlencode({"filename":source["filename"]}),body=self.input_bytes(),headers={"Content-Type":source["content_type"],"Idempotency-Key":self.key("upload")},expected_project=project)
             file=CloudFile.parse(value.get("file"))
             if file.kind!="image" or file.filename!=source["filename"] or file.bytes!=source["bytes"] or file.sha256!=source["sha256"] or file.content_type!=source["content_type"]:
                 raise CloudError("Cloud upload verification did not match the original image.")
@@ -238,7 +258,8 @@ class CloudRequest:
                 "bytes":file.bytes,"sha256":file.sha256,"contentType":file.content_type,
                 "createdAt":created.astimezone(timezone.utc).isoformat()})
         payload=self.payload();put_json(self.directory/"payload.json",payload)
-        value=self.session.api("POST","/jobs",body=canonical(payload),headers={"Idempotency-Key":self.key("job"),"Content-Type":"application/json"})
+        self.check_scope()
+        value=self.session.api("POST","/jobs",body=canonical(payload),headers={"Idempotency-Key":self.key("job"),"Content-Type":"application/json"},expected_project=project)
         job=self.checked_job(value.get("job"))
         put_json(self.directory/"job.json",{"id":job.id,"payload_sha256":sha(canonical(payload))})
         return self.finish(job)
@@ -248,6 +269,7 @@ class CloudRequest:
         return self.finish(self.checked_job(self.session.api("GET","/jobs/"+job_id).get("job"),job_id))
 
     def receipt_id(self):
+        self.check_scope()
         receipt=get_json(self.directory/"job.json")
         if (set(receipt)!={"id","payload_sha256"} or receipt["payload_sha256"]!=sha(canonical(self.payload()))
                 or get_json(self.directory/"payload.json")!=self.payload()):

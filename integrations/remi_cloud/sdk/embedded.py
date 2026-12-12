@@ -96,10 +96,11 @@ class CloudSession:
     def select_project(self, project_id=None):
         from .models import identifier
         project_id=identifier(project_id).lower() if project_id is not None else None
-        if project_id!=self.project_id:
-            if self._socket is not None:self._socket.close()
-            self._socket=None
-            self.project_id=project_id
+        with self._socket_lock:
+            if project_id!=self.project_id:
+                if self._socket is not None:self._socket.close()
+                self._socket=None
+                self.project_id=project_id
 
     def _live(self):
         with self._socket_lock:
@@ -109,13 +110,16 @@ class CloudSession:
                     ssl_context=verified_https_context(), project_id=self.project_id)
             return self._socket
 
-    def _request(self, method, path, *, auth=False, payload=None, api=False, body=None, headers=None, timeout=20):
+    def _request(self, method, path, *, auth=False, payload=None, api=False, body=None, headers=None, timeout=20, expected_project=None):
         extra = headers or {}
         headers = {"Accept": "application/json", "Origin": self._origin,
                    "User-Agent": "remi-cloud-embedded/0.1"}
         headers.update(extra)
-        if auth and api and self.project_id:
-            headers.setdefault("X-Remi-Project",self.project_id)
+        project = self.project_id
+        if expected_project is not None and (project or "default") != expected_project:
+            raise CloudError("Choose the original Cloud project before submitting.", code="project_changed")
+        if auth and api and project:
+            headers.setdefault("X-Remi-Project",project)
         if auth:
             if not self._token:
                 raise CloudError("Sign in to Remi Cloud first.")
@@ -243,20 +247,23 @@ class CloudSession:
                 **({"imageGeneration":parsed.image_generation} if parsed.image_generation else {}),
                 **({"modelGeneration":parsed.model_generation} if parsed.model_generation else {})}
 
-    def api(self, method, path, *, payload=None, body=None, headers=None, timeout=20):
+    def api(self, method, path, *, payload=None, body=None, headers=None, timeout=20, expected_project=None):
         control=(method=="GET" and (path=="/capabilities" or path.startswith("/jobs"))) or (method=="POST" and (path=="/jobs" or path.endswith("/cancel") or path.endswith("/download")))
         if self._realtime_enabled and control:
             from .errors import APIError, RemiError
             try:
                 content = payload if body is None else json.loads(body)
-                status, value = self._live().request(method,path,body=content,key=(headers or {}).get("Idempotency-Key"))
+                live = self._live()
+                if expected_project is not None and (live.project_id or "default") != expected_project:
+                    raise CloudError("Choose the original Cloud project before submitting.", code="project_changed")
+                status, value = live.request(method,path,body=content,key=(headers or {}).get("Idempotency-Key"))
             except APIError as error:
                 if error.status == 401: self.clear()
                 raise CloudError("The live Cloud connection was rejected. Sign in again or check access.",code=error.code,status=error.status) from None
             except RemiError:
                 raise CloudError("The live Cloud connection was interrupted. Resume the same saved request; no work was resubmitted.", code="realtime_unavailable", retryable=True) from None
         else:
-            status, value = self._request(method,path,auth=True,api=True,payload=payload,body=body,headers=headers,timeout=timeout)
+            status, value = self._request(method,path,auth=True,api=True,payload=payload,body=body,headers=headers,timeout=timeout,expected_project=expected_project)
         if status not in (200,201):
             messages = {401:"Your Cloud session expired or was revoked. Sign in again.",
                         402:"Cloud spending or payment access does not cover this request.",
@@ -288,10 +295,14 @@ class CloudSession:
         if not isinstance(value,dict): raise CloudError("Cloud returned an invalid API response.")
         return value
 
-    def send_board_move(self, cards):
+    def send_board_move(self, cards, *, expected_project=None):
         """Best-effort live drag frame; failures never block the durable commit."""
         from .errors import APIError, RemiError
-        try:self._live().send_board_move(cards)
+        try:
+            live = self._live()
+            if expected_project is not None and (live.project_id or "default") != expected_project:
+                return
+            live.send_board_move(cards)
         except APIError as error:
             if error.status==401:self.clear()
             raise CloudError("Shared project access changed. Choose another project or sign in again.",code=error.code,status=error.status) from None

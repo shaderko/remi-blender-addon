@@ -39,6 +39,28 @@ class CloudProjectTests(unittest.TestCase):
             restarted.client.attach.assert_called_once_with('shared-card',file['id'],'Mesh',expected_file_id=command['expected_file_id'])
             self.assertEqual(restarted.uploads['edit-1']['file'],file)
 
+    def test_file_restore_uses_a_new_upload_key_but_a_lost_ack_retries_the_same_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);source=root/'asset.glb'
+            session=Mock(base_url='http://127.0.0.1:9/api/v1',profile={'user_id':'owner'})
+            client=Mock()
+            client.upload.side_effect=[CloudError('Reply lost',retryable=True),
+                                       {'id':'first'}, {'id':'second'}, {'id':'restored'}]
+            command={'action':'asset','card_id':'card','local_id':'local','path':str(source)}
+            source.write_bytes(b'A')
+            worker=WorkspaceWorker(session,root/'ipc',root/'cache');worker.client=client
+            with self.assertRaises(CloudError):worker.execute(dict(command,id='edit-1'))
+            worker=WorkspaceWorker(session,root/'ipc2',root/'cache');worker.client=client
+            for index,data in enumerate((b'A',b'B',b'A'),1):
+                source.write_bytes(data)
+                worker.execute(dict(command,id=f'edit-{index}'))
+            keys=[call.args[1] for call in client.upload.call_args_list]
+            self.assertEqual(keys[0],keys[1])
+            self.assertEqual(len(set(keys)),3)
+            self.assertTrue(all(k.startswith("remi-board-") for k in keys))
+            self.assertTrue(all(call.kwargs["board_card_id"]=="card" for call in client.upload.call_args_list))
+            self.assertEqual(worker.uploads["edit-3"]["file"]["id"],"restored")
+
     def test_fresh_windows_cache_fits_max_path_and_verifies_download(self):
         from pathlib import PureWindowsPath
         from integrations.remi_cloud.sdk.workspace import WorkspaceClient
@@ -97,7 +119,7 @@ class ResponsiveSyncTests(unittest.TestCase):
         worker=WorkspaceWorker(session,root/"ipc",root/"cache");worker.client=client
         def transfer(selected):
             bound=Mock();state.bound.append(selected)
-            def upload(path,key):
+            def upload(path,key,*,board_card_id):
                 state.started.set();state.release.wait(3)
                 body=Path(path).read_bytes()
                 return {"id":str(uuid4()),"sha256":hashlib.sha256(body).hexdigest(),"bytes":len(body)}
@@ -114,6 +136,95 @@ class ResponsiveSyncTests(unittest.TestCase):
         command={"id":identity,"user_id":"fixture","base_url":worker.session.base_url,"project_id":project,"action":action,**payload}
         atomic_json(worker.outbox/(identity+".json"),command)
         return command
+
+    def test_delete_job_rejection_keeps_override_and_requests_one_refresh(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            worker,client,_,_=self.fixture(Path(temporary))
+            client.remove.side_effect=CloudError('Job is running',status=409)
+            self.command(worker,"blocked","delete",card_id="shared",local_id="local",input=True,job=True)
+            worker.process_commands()
+            client.remove.assert_called_once_with("shared",job=True)
+            self.assertTrue(worker.changed.is_set())
+            self.assertIn("blocked",worker.errors)
+            self.assertTrue((worker.outbox/"blocked.failed").exists())
+            worker.process_commands()
+            client.remove.assert_called_once()
+
+    def test_pure_job_frames_merge_and_legacy_events_request_full_refresh(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            worker,client,_,_=self.fixture(Path(temporary))
+            worker.snapshot={"assets":[],"jobs":[]}
+            worker.ready=True
+            key=str(uuid4())
+            frame={"type":"board.changed","jobsChanged":True,"jobIds":[key],"cursor":"2"}
+            def events(*,cancelled):
+                yield {"type":"subscribed","cursor":"1"}
+                yield frame
+                yield dict(frame,cursor="3")
+                worker.stopped.set()
+            worker.session.watch_board.side_effect=events
+            initial=threading.Event()
+            worker.watch(worker.cancel_watch,initial)
+            self.assertTrue(initial.is_set())
+            worker.stopped.clear()
+            client.refresh_jobs.return_value={"assets":[],"jobs":[{"id":key}]}
+            worker.step()
+            client.refresh_jobs.assert_called_once_with({"assets":[],"jobs":[]},[key])
+            client.catalog.assert_not_called()
+            client.snapshot.assert_not_called()
+            self.assertEqual(worker.snapshot["jobs"],[{"id":key}])
+            self.assertFalse(worker.queue_jobs(dict(frame,cards={}),worker.cancel_watch))
+            self.assertFalse(worker.queue_jobs(dict(frame,jobIds=["bad"]),worker.cancel_watch))
+            self.assertFalse(worker.queue_jobs(dict(frame,jobIds=[str(uuid4()) for _ in range(26)]),worker.cancel_watch))
+            def mixed(*,cancelled):
+                yield {"type":"board.changed","jobsChanged":True,"cursor":"4"}
+                worker.stopped.set()
+            worker.session.watch_board.side_effect=mixed
+            worker.watch(worker.cancel_watch)
+            self.assertTrue(worker.changed.is_set())
+
+    def test_project_switch_drops_queued_job_ids_and_stale_events(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            worker,client,_,project=self.fixture(Path(temporary))
+            cancel=worker.cancel_watch
+            frame={"type":"board.changed","jobsChanged":True,"jobIds":[str(uuid4())]}
+            self.assertTrue(worker.queue_jobs(frame,cancel))
+            worker.set_project(project)
+            worker.queue_jobs(frame,cancel)
+            worker.queue_delta({"cards":{"bad":{"x":4,"y":1,"revision":1}}},cancel)
+            worker.ready=True
+            worker.step()
+            self.assertFalse(worker.moves["cards"])
+            client.refresh_jobs.assert_not_called()
+
+    def test_preview_ipc_excludes_committed_history_and_unchanged_files_are_not_reparsed(self):
+        from integrations.remi_cloud.client import CloudProcess
+        with tempfile.TemporaryDirectory() as temporary:
+            worker,_,_,_=self.fixture(Path(temporary))
+            client=CloudProcess()
+            client.directory=worker.ipc
+            thread=threading.Thread(target=worker.moves_loop,daemon=True)
+            thread.start()
+            try:
+                worker.queue_delta({"type":"board.changed","cards":{
+                    str(i):{"x":i,"y":0,"revision":1} for i in range(500)}})
+                self.wait_for(lambda:len(client.workspace_moves("cards").get("cards",{}))==500)
+                original=client.workspace_moves("cards")
+                worker.queue_delta({"type":"board.cards","cards":{"1":{"x":35,"y":22,"baseRevision":1}}})
+                self.wait_for(lambda:bool(client.workspace_moves().get("moves")))
+                preview=client.workspace_moves()
+                self.assertNotIn("cards",preview)
+                self.assertLess((worker.ipc/"moves.json").stat().st_size,512)
+                self.assertIs(client.workspace_moves("cards"),original)
+                self.assertIs(client.workspace_moves(),preview)
+                self.assertEqual(preview["scope"],worker.session.base_url+"|fixture|default")
+                worker.queue_delta({"type":"board.changed","cards":{"1":{"x":40,"y":25,"revision":2}}})
+                self.wait_for(lambda:client.workspace_moves("cards")["cards"]["1"]["revision"]==2)
+                self.wait_for(lambda:not client.workspace_moves()["moves"])
+            finally:
+                worker.stopped.set()
+                thread.join(1)
+                client.directory=None
 
     def test_nine_queued_meshes_do_not_block_moves_or_project_switch_after_restart(self):
         with tempfile.TemporaryDirectory() as temporary:

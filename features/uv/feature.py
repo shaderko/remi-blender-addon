@@ -58,9 +58,8 @@ class UVFeature(FeatureDefaults):
         )
 
     def preflight_automatic(self, action, context):
-        from .engine.packing import native_packer_available
-        if not native_packer_available():
-            raise RuntimeError("The bundled Remi UV backend is unavailable. Install the build matching this Blender version and platform.")
+        from .engine.blender_bridge import backend
+        backend()
 
     def draw_automatic_settings(self, layout, context, action):
         for name in ("bake_uv_profile", "bake_texture_size", "bake_uv_margin_px", "bake_uv_preserve_seams"):

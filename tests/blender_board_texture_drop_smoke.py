@@ -41,9 +41,12 @@ window = bpy.context.window
 scene = bpy.context.scene
 scene.remi_image.output = str(OUTPUT / "images")
 scene.remi_generation.output = str(OUTPUT / "models")
+scene.remi_generation.python = ""
 scene.remi_texture.texture_size = "1024"
 scene.remi_texture.match_distance = 0.05
 scene.remi_texture.layer_width = 0.02
+scene.remi_settings.bake_uv_profile = "SCAN"
+scene.remi_settings.bake_uv_margin_px = 6
 original_objects = set(scene.objects.keys())
 bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, radius=0.95)
 fixture = bpy.context.active_object
@@ -134,6 +137,7 @@ def advance():
         if board.texture("splat") is None or board.texture("mesh") is None:
             assert not board.preview_errors, board.preview_errors
             return 0.2
+        assert canvas.texture_source(board, board.catalog.assets["mesh"]) is None
         documents = [board.catalog.assets[key].document() for key in ("splat", "mesh")]
         freeze = mock.patch.object(board.runner, "tick", return_value=False)
         freeze.start()
@@ -187,6 +191,10 @@ def advance():
         result = board.catalog.assets[result_id]
         assert result.operation == "TEXTURE" and result.state == "QUEUED" and result.parent == "mesh"
         assert result.links["texture_source"] == "splat" and result.settings["mesh_artifact"] == str(MESH)
+        assert "python" not in result.settings
+        assert result.settings["texture"]["uv_profile"] == "SCAN"
+        assert result.settings["texture"]["uv_margin_px"] == 6
+        assert result.settings["texture"]["uv_preserve_seams"]
         assert result_id in board.texture_effects and result.preview == ""
         assert_unchanged()
         drag_to("mesh")

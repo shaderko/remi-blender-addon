@@ -284,8 +284,6 @@ def reset(context):
     wm.remi_image.busy = False
     wm.remi_image.status = ""
     wm.remi_image.progress = 0.0
-    wm.remi_texture.busy = False
-    wm.remi_texture.status = ""
     context.scene.remi_instant_meshes.session_active = False
 
 
@@ -309,8 +307,6 @@ def cases():
     """(label, setup(context) -> None) in rough order of user journey."""
     return [
         ("board job · busy", _generate_busy),
-        ("texture · no mesh", _texture_no_mesh),
-        ("texture · mesh", _texture_mesh),
         ("optimize · idle", _optimize_idle),
         ("session · repair", lambda ctx: start_session(ctx, "REPAIR", "Repair")),
         ("session · remesh", lambda ctx: start_session(ctx, "REMESH", "Remesh")),
@@ -330,18 +326,6 @@ def _generate_busy(ctx):
     state.busy = True
     state.status = "Generating image…"
     state.progress = 0.42
-
-
-def _texture_no_mesh(ctx):
-    ctx.window_manager.remi_ui.workspace = "TEXTURE"
-    ctx.view_layer.objects.active = None
-
-
-def _texture_mesh(ctx):
-    ctx.window_manager.remi_ui.workspace = "TEXTURE"
-    obj = bpy.data.objects.get("Scan_014")
-    if obj is not None:
-        ctx.view_layer.objects.active = obj
 
 
 def _optimize_idle(ctx):

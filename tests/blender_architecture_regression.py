@@ -115,16 +115,19 @@ assert tuple(
     "remi.bake_ao",
 )
 scene_settings = compose_scene_settings(default_registry)
-assert len(scene_settings) == 62
+assert len(scene_settings) == 64
+assert not {"bake_half_scale", "use_baking"} & scene_settings.keys()
 assert {"lod_levels", "lod_ratio"} <= scene_settings.keys()
 assert not {"lod_texture_size", "lod_output"} & scene_settings.keys()
 assert "hole_repair_method" in scene_settings
 assert "voxel_size" in scene_settings
 assert "voxel_surface_offset" in scene_settings
-assert "decimation_target_faces" in scene_settings
+assert {"decimation_target_faces", "decimation_target_vertices", "decimation_detail",
+        "decimation_distance_power"} <= scene_settings.keys()
 assert "ar_target_quads" in scene_settings
 assert "bake_uv_profile" in scene_settings
 assert "bake_texture_size" in scene_settings
+assert "bake_ao_samples" in scene_settings
 assert "bake_auto_cage" in scene_settings
 assert "bake_include_metallic" in scene_settings
 
@@ -163,7 +166,7 @@ canonical_paths = (
     "features/retopology/instant_meshes/runtime.py",
     "features/uv/engine/blender_bridge.py",
     "features/bake/engine.py",
-    "integrations/meshlab/worker.py",
+    "features/remesh/native_bridge.py",
 )
 for relative_path in canonical_paths:
     assert (ROOT / relative_path).is_file(), relative_path

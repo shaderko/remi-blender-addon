@@ -81,7 +81,7 @@ assert callable(board_native.write) and callable(board_native.read)
 assert "return_to_board" in bpy.ops.remi_board.apply_edit.get_rna_type().properties
 assert bpy.ops.remi_board.return_to_board.get_rna_type()
 assert bpy.context.window_manager.remi_ui.workspace == "OPTIMIZE"
-assert {item.identifier for item in bpy.context.window_manager.remi_ui.bl_rna.properties["workspace"].enum_items} == {"OPTIMIZE", "TEXTURE"}
+assert {item.identifier for item in bpy.context.window_manager.remi_ui.bl_rna.properties["workspace"].enum_items} == {"OPTIMIZE"}
 assert not hasattr(board_editing, "draw_edit_controls")
 board_effects = importlib.import_module(module_name + ".features.board.texture_effects")
 assert callable(board_canvas.queue_texture) and callable(board_effects.draw_working_card)
@@ -128,7 +128,7 @@ instant_native = importlib.import_module(module_name + ".features.retopology.ins
 assert instant_native.Session is not None
 assert instant_native.GUIDE_API_VERSION == 1
 uv_engine = importlib.import_module(module_name + ".features.uv.engine")
-uv_native = importlib.import_module(module_name + ".features.uv.engine._native")
+uv_native = importlib.import_module(module_name + ".features.uv.engine._native.remi_uv")
 assert os.path.realpath(uv_native.__file__).startswith(os.path.realpath(os.environ["BLENDER_USER_EXTENSIONS"]) + os.sep)
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
@@ -147,6 +147,7 @@ uv_result = uv_engine.ensure_remi_uv(
     profile_id="HARD_SURFACE", replace_existing=True,
 )
 assert uv_result.success and uv_result.stats.valid, uv_result.error
+assert uv_result.solver == "remi-uv " + uv_native.__version__
 assert 3.999 <= uv_result.stats.minimum_gap_px < 4.1, uv_result.stats.minimum_gap_px
 print("REMI_INSTALLED_UV_GAP_SMOKE_OK")
 # Exercise the new binding and packaged detector without user site-packages.
@@ -264,13 +265,10 @@ print("REMI_INSTALLED_ALPHA_GUIDED_REPAIR_OK")
 assert hasattr(bpy.ops.remi, "create_mesh")
 assert hasattr(bpy.ops.remi, "cancel_mesh")
 assert bpy.context.scene.remi_generation.mesh_resolution == 192
-assert bpy.context.scene.remi_texture.bake_method == "OCTREE"
-assert bpy.context.scene.remi_texture.ray_steps == "512"
-from pathlib import Path
-assert (Path(addon.__file__).parent / "integrations/splat_project/octree.py").is_file()
-assert (Path(addon.__file__).parent / "integrations/splat_project/octree_native.py").is_file()
-assert (Path(addon.__file__).parent / "integrations/splat_project/local_gaussian.py").is_file()
-assert (Path(addon.__file__).parent / "integrations/splat_project/local_gaussian_native.py").is_file()
+baker = importlib.import_module(module_name + ".integrations.splat_texture._native.remi_splat_texture")
+assert callable(baker.bake)
+assert "project_splats" not in dir(bpy.ops.remi) and "project_view" not in dir(bpy.ops.remi)
+assert not (Path(addon.__file__).parent / "integrations/splat_project/worker.py").exists()
 assert bpy.context.scene.remi_texture.match_distance > 0
 assert hasattr(bpy.types, "Remi_PT_GenerationSettings")
 assert bpy.ops.remi.start_session.poll(), "Installed Start Remi is disabled"
@@ -284,6 +282,15 @@ assert bpy.ops.remi.run_full_flow.poll()
 print("REMI_INSTALLED_MANUAL_START_SMOKE_OK")
 flow = importlib.import_module(module_name + ".app.flow")
 assert flow.selected_document(bpy.context)["actions"] == ["REMESH", "DECIMATE", "UV", "BAKE_ALL"]
+assert flow.selected_document(bpy.context)["settings"]["remesh_backend"] == "NATIVE"
+assert bpy.context.scene.remi_settings.remesh_backend == "NATIVE"
+remesher = importlib.import_module(module_name + ".integrations.remesh").engine()
+mesh_baker = importlib.import_module(module_name + ".integrations.bake").engine()
+assert Path(mesh_baker.__file__).resolve().is_relative_to(Path(addon.__file__).resolve().parent)
+assert Path(mesh_baker.__file__).with_name("revision.txt").is_file()
+assert all(callable(func) for func in (remesher.remesh, remesher.simplify, remesher.lods))
+assert Path(remesher.__file__).parent.joinpath("revision.txt").is_file()
+from unittest.mock import patch
 flow_settings = bpy.context.scene.remi_flow
 flow_settings.preset = "CURRENT"
 flow.initialize_steps(flow_settings, flow.DEFAULT_ACTIONS)
@@ -292,12 +299,19 @@ settings.voxel_size = 0.25
 settings.decimation_passes = 1
 settings.target_percentage = 0.5
 settings.bake_texture_size = 256
-settings.bake_half_scale = False
+assert settings.bake_ao_samples == 16
 assert settings.bake_recalc_normals is False
 material = bpy.data.materials.new("InstalledFlowMaterial")
 material.diffuse_color = (0.7, 0.15, 0.03, 1.0)
 bpy.context.object.data.materials.append(material)
-assert bpy.ops.remi.run_full_flow() == {"FINISHED"}
+with patch.object(remesher, "remesh", wraps=remesher.remesh) as voxel, \
+     patch.object(remesher, "simplify", wraps=remesher.simplify) as simplify, \
+     patch.object(mesh_baker, "bake", wraps=mesh_baker.bake) as bake:
+    assert bpy.ops.remi.run_full_flow() == {"FINISHED"}
+    voxel.assert_called_once()
+    simplify.assert_called_once()
+    bake.assert_called_once()
+    assert set(bake.call_args.kwargs["passes"]) == {"diffuse", "roughness", "normal", "ao"}
 assert not bpy.context.window_manager.remi_session.active
 assert len(bpy.context.scene.objects) == 1
 assert "4 stages" in bpy.context.scene.remi_flow.last_result
@@ -318,6 +332,20 @@ assert 0 < after_faces < before_faces, (before_faces, after_faces)
 app.session.cancel(bpy.context)
 print("REMI_INSTALLED_TEXTURED_DECIMATION_SMOKE_OK")
 # Exercise the packaged file-in/file-out worker, not just checkout imports.
+def wait_board_job(job):
+    deadline = time.monotonic() + 120
+    while job.poll() is None:
+        if time.monotonic() > deadline:
+            job.cancel()
+            raise AssertionError("Installed board worker timed out")
+        time.sleep(0.05)
+    try:
+        return job.result()
+    except Exception:
+        print((job.directory / "worker.log").read_text(encoding="utf-8", errors="replace"))
+        raise
+
+
 board_jobs = importlib.import_module(module_name + ".features.board.jobs")
 with tempfile.TemporaryDirectory(prefix="remi-installed-board-") as temporary:
     directory = Path(temporary)
@@ -330,20 +358,30 @@ with tempfile.TemporaryDirectory(prefix="remi-installed-board-") as temporary:
             "version": 1, "name": "Installed Board UV", "actions": ["DECIMATE", "UV"],
             "settings": {"bake_texture_size": 256, "decimation_passes": 1,
                          "target_percentage": 0.75, "decimation_with_texture": False}}})
-    deadline = time.monotonic() + 120
-    while job.poll() is None:
-        if time.monotonic() > deadline:
-            job.cancel()
-            raise AssertionError("Installed board worker timed out")
-        time.sleep(0.05)
-    try:
-        artifact = job.result()
-    except Exception:
-        print((job.directory / "worker.log").read_text(encoding="utf-8", errors="replace"))
-        raise
+    artifact = wait_board_job(job)
     assert artifact.suffix == ".glb" and artifact.is_file()
     result = json.loads((job.directory / "result.json").read_text(encoding="utf-8"))
     assert Path(result["preview"]).is_file(), result
+    # Exercise the installed Board worker with a Cloud archive and no Python path.
+    import struct
+    splats = directory / "source.splat"
+    splats.write_bytes(b"REMIGAUS" + struct.pack("<II14f", 1, 1, 0, 0, 0, 10, 10, 10,
+                                                 1, 0, 0, 0, 1, 1, -1, 0))
+    texture_job = board_jobs.LocalBlenderJob.start(output=directory, request={
+        "operation": "TEXTURE", "input": result["native_artifact"], "gaussian_source": str(splats),
+        "texture": {"texture_size": 1024, "match_distance": 0.02,
+                    "layer_width": 0.005, "normal_smoothing": 2}})
+    glb = wait_board_job(texture_job).read_bytes()
+    length, kind = struct.unpack_from("<I4s", glb, 12)
+    document = json.loads(glb[20:20+length])
+    assert kind == b"JSON" and len(document["images"]) == 2
+    assert all("bufferView" in image for image in document["images"])
+    assert "normalTexture" in document["materials"][0]
+    report = json.loads((texture_job.directory / "report.json").read_text())
+    assert report["backend"] == "remi-splat-texture" and report["hits"] > 0
+    assert (texture_job.directory / "asset.blend").is_file()
+    assert (texture_job.directory / "confidence.png").is_file()
+    print("REMI_INSTALLED_BOARD_GAUSSIAN_TEXTURE_OK")
     assert before_objects == [(obj.name, obj.data.as_pointer(), obj.select_get()) for obj in bpy.context.scene.objects]
     assert bpy.context.active_object == before_active
     # The installed bridge must also work without a mounted Image Editor.
@@ -380,7 +418,9 @@ material.node_tree.links.new(tex.outputs["Color"], material.node_tree.nodes["Pri
 grid.data.materials.append(material)
 images_before, materials_before = set(bpy.data.images), set(bpy.data.materials)
 lod_module = importlib.import_module(module_name + ".features.remesh.lods")
-result = lod_module.create_lods(grid, levels=2, ratio=.5)
+with patch.object(remesher, "lods", wraps=remesher.lods) as native_lods:
+    result = lod_module.create_lods(grid, levels=2, ratio=.5)
+    native_lods.assert_called_once()
 assert len(result["objects"]) == 2
 assert all(obj.data.materials[0] is material for obj in result["objects"])
 assert set(bpy.data.images) == images_before and set(bpy.data.materials) == materials_before

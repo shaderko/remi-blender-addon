@@ -122,10 +122,11 @@ nodes. Images are loaded as datablocks only for texturing and removed on close.
 
 | Input | Action |
 |---|---|
-| wheel | zoom around the cursor (0.12×–3×) |
+| pinch, Ctrl + two-finger scroll, or mouse wheel | zoom around the cursor (0.12×–3×) |
 | click / shift-click | select one / add to selection |
 | drag a card | move it; a whole selection moves together |
-| drag empty space, or MMB | pan |
+| drag empty space | box-select cards |
+| two-finger scroll or middle-drag | pan, including over cards |
 | drag a card's bottom-right corner | resize it uniformly; aspect ratio preserved (0.25x-4x) |
 | double-click a card | open that image in **its own window** (Image Editor) |
 | right-click a card | native menu with **Delete** (trash): removes the generation's folder from disk after a confirm |

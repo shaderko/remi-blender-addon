@@ -8,6 +8,7 @@ from unittest import mock
 import bpy
 import remi
 from remi.features.board import canvas, jobs, lods, native_assets, toolbar
+from remi.integrations.remesh import engine
 from remi.features.board.assets import Asset, Catalog, OBJECT_ASSET_KEY
 
 
@@ -94,7 +95,9 @@ assert set(temporary.rglob("*")) == files_before
 # The public toolbar action must create objects immediately, not queue cards.
 board.selected = {"live"}
 before_count = len(bpy.data.objects)
-assert toolbar.run(bpy.context, "lods") == {"FINISHED"}
+with mock.patch.object(engine(), "lods", wraps=engine().lods) as native_lods:
+    assert toolbar.run(bpy.context, "lods") == {"FINISHED"}
+    native_lods.assert_called_once()
 assert len(bpy.data.objects) == before_count + 2
 assert not any(asset.state == "QUEUED" for asset in board.catalog.assets.values())
 assert not any(asset.package_artifact for asset in board.catalog.assets.values())

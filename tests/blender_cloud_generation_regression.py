@@ -9,12 +9,12 @@ import bpy
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"tests"))
-from test_cloud_generation import FixtureServer,native_gaussians,png_image,TOKEN,SIGNATURE
+from test_cloud_generation import FixtureServer,native_gaussians,png_image,TOKEN,SIGNATURE,USER,OTHER
 
 spec=importlib.util.spec_from_file_location("remi",ROOT/"__init__.py",submodule_search_locations=[str(ROOT)])
 remi=importlib.util.module_from_spec(spec);sys.modules["remi"]=remi;spec.loader.exec_module(remi)
 from remi.features.cloud import tick,before_load
-from remi.features.cloud.jobs import Remi_OT_CloudGenerate
+from remi.features.cloud.jobs import Remi_OT_CloudGenerate,Remi_OT_CloudResume
 from remi.integrations.remi_cloud.client import runtime
 from remi.blender.gaussian_splats import is_splat_object
 
@@ -66,6 +66,26 @@ try:
     wait(lambda:runtime.status().get("state")=="error")
     assert state.request_path and not Remi_OT_CloudGenerate.poll(bpy.context)
     count=len(server.jobs)
+    request=state.request_path
+    assert runtime.recovery_path(state.base_url,"default")==request
+    assert not runtime.recovery_path(state.base_url,"different-project")
+    assert not runtime.recovery_path("https://other.invalid/api/v1","default")
+    for user in (OTHER,USER):
+        assert bpy.ops.remi.cloud_logout()=={"FINISHED"}
+        wait(lambda:not state.signed_in and not state.busy)
+        assert not state.request_path and not state.job_id and not state.output_path
+        assert not runtime.status().get("request_path")
+        assert Path(request).is_file()
+        server.user=user;server.revoked=False
+        assert bpy.ops.remi.cloud_login()=={"FINISHED"}
+        wait(lambda:state.signed_in and not state.busy and runtime.workspace_status().get("user_id")==user)
+        if user==OTHER:
+            assert not state.request_path and not runtime.status().get("request_path")
+            assert not Remi_OT_CloudResume.poll(bpy.context)
+            assert Remi_OT_CloudGenerate.poll(bpy.context)
+        else:
+            assert state.request_path==request and Remi_OT_CloudResume.poll(bpy.context)
+            assert not Remi_OT_CloudGenerate.poll(bpy.context)
     assert bpy.ops.remi.cloud_resume()=={"FINISHED"}
     wait(lambda:bool(state.output_path) and not state.busy)
     assert len(server.jobs)==count

@@ -11,7 +11,7 @@ SECTIONS = {
     "mesh": ("Create mesh", "Defaults for converting 3D sources into meshes."),
     "flow": ("Remi Flow", "Choose a preset or configure each processing stage."),
     "texture": ("Texture mesh", "Defaults for projecting appearance onto a mesh."),
-    "lods": ("Create LODs", "Geometry reduction using the original texture maps."),
+    "lods": ("Create LODs", "Remi adaptive reduction using the original texture maps."),
 }
 
 
@@ -103,7 +103,7 @@ def settings_items(context, section):
         note("3D generation runs in Remi Cloud." if execution_backend(generation) == "API" else "3D generation runs on this computer.")
         heading("Local tools")
         prop(generation, "python", "Python executable")
-        note("Used by local generation, mesh conversion and texture tools.")
+        note("Used by local image and 3D generation.")
     elif section == "image":
         prop(image, "provider")
         codex = image.provider == "CODEX"
@@ -161,13 +161,17 @@ def settings_items(context, section):
     elif section == "texture":
         for name in ("texture_size", "match_distance", "layer_width", "normal_smoothing"):
             prop(scene.remi_texture, name)
-    elif section == "lods":
-        for name in ("lod_levels", "lod_ratio"):
+        heading("Mesh baking")
+        prop(scene.remi_settings, "bake_ao_samples")
+        prop(scene.remi_settings, "bake_include_metallic")
+        heading("When generating UVs")
+        for name in ("bake_uv_profile", "bake_uv_margin_px", "bake_uv_preserve_seams"):
             prop(scene.remi_settings, name)
-        note("Reuses the original materials and texture maps.")
-        note("The source stays as LOD0. Reduced copies start hidden.")
+    elif section == "lods":
+        from ..remesh.lods import draw_settings
+        draw_settings(SettingsList(items), scene.remi_settings)
     elif section == "flow":
-        from ...app.flow import automatic_actions, initialize_steps, selected_document
+        from ...app.flow import automatic_actions, initialize_steps, selected_document, stage_label
         flow = scene.remi_flow
         if not flow.steps:
             initialize_steps(flow)
@@ -175,7 +179,7 @@ def settings_items(context, section):
         if flow.preset == "CURRENT":
             for registered in automatic_actions():
                 step = next(s for s in flow.steps if s.action_id == registered.id)
-                heading(registered.action.name)
+                heading(stage_label(registered.id, scene.remi_settings.remesh_backend))
                 prop(step, "enabled", "Include this stage")
                 if step.enabled:
                     registered.feature.draw_automatic_settings(SettingsList(items), context, registered.action)
@@ -183,7 +187,8 @@ def settings_items(context, section):
             try:
                 document = selected_document(context)
                 for index, name in enumerate(document["actions"], 1):
-                    note(f"{index}. {name.replace('_', ' ').title()}")
+                    label = stage_label(name, document["settings"].get("remesh_backend", "NATIVE"))
+                    note(f"{index}. {label}")
                 action("Customize this preset", "remi.edit_flow_preset")
             except (ValueError, OSError, KeyError) as error:
                 note(str(error))
@@ -195,4 +200,4 @@ def settings_locked(context):
     wm = context.window_manager
     return any(getattr(getattr(wm, group, None), name, False) for group, name in (
         ("remi_image", "busy"), ("remi_generation", "busy"), ("remi_generation", "mesh_busy"),
-        ("remi_texture", "busy"), ("remi_session", "busy"), ("remi_session", "automatic")))
+        ("remi_session", "busy"), ("remi_session", "automatic")))

@@ -1,15 +1,5 @@
-"""Bundled PyMeshLab dependency and decimation client."""
+"""Bundled PyMeshLab for Alpha Wrap repair."""
 
-from .client import (
-    ensure_pymeshlab,
-    pymeshlab_unavailable_message,
-    run_multi_pass_decimation,
-    run_quadric_decimation,
-)
+from .client import ensure_pymeshlab, pymeshlab_unavailable_message
 
-__all__ = (
-    "ensure_pymeshlab",
-    "pymeshlab_unavailable_message",
-    "run_multi_pass_decimation",
-    "run_quadric_decimation",
-)
+__all__ = ("ensure_pymeshlab", "pymeshlab_unavailable_message")

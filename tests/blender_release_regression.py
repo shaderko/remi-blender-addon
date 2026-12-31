@@ -179,10 +179,6 @@ def test_hybrid_repair_preserves_source():
 
 
 def test_standalone_decimation_preserves_source():
-    if not meshlab.ensure_pymeshlab():
-        print("SKIP source decimation: bundled wheel is exercised after extension installation")
-        return
-
     _clean_scene()
     source = _cube("DecimationSource")
     before = _source_state(source)

@@ -2,15 +2,9 @@
 
 Remi can run either the default `rand6_100_ncm` checkpoint (published default:
 step 1500) or the upstream TripoSplat flow model from Blender. No mesh needs to
-be selected. A generated splat can then be reconstructed into a
-**vertex-colored polygon mesh** with **Create Mesh** and passed directly into
-Optimize.
-
-Create Mesh uses the external **remi-splat-mesh** backend to extract an opacity
-iso-surface from the anisotropic Gaussian field. **Dense** uses a 512³ field;
-**Fast** uses 256³. The result is geometry only; appearance is projected later
-in the **Texture** workspace. The older silhouette/Spirula pipeline is no longer
-used.
+be selected. Use **Create Mesh** to extract geometry with the bundled
+**remi-splat-mesh** Rust executable. Clean up the result as needed, then select
+**Texture Mesh** on the Board to bake its Gaussian appearance.
 
 Both output files use Blender Z-up coordinates (the model's native frame).
 Remi bypasses upstream's default viewer-oriented, Y-down PLY transform, rather
@@ -153,8 +147,7 @@ accepted for NCM.
 ### Generate locally
 
 1. Load the updated add-on and click **Remi Board** in the 3D Viewport header.
-2. Add an image to the board. The old sidebar Generate tab is removed;
-   **Optimize** and **Texture** remain native mesh tools.
+2. Add an image to the Board.
 3. Select the image card. Transparent input is supported;
    opaque images have their background removed with BiRefNet.
 4. Python is detected automatically. The **gear** opens optional settings for
@@ -212,25 +205,12 @@ manual mesh changes back to that same card while retaining previous files.
 Run UV and Bake manually if the reconstructed topology accepts them; fragments,
 sliver triangles, and open/non-manifold regions can still need cleanup.
 
-For a source-faithful look, finish the geometry in **Optimize**, then switch to
-**Texture**. The Texture workspace projects the linked splat's base color and
-surface-derived normal onto the cleaned mesh, with a confidence map for holes.
-It is re-runnable after remesh/UV changes and does not depend on the mesh's
-vertex colors. See [texture_projection.md](texture_projection.md).
+After **Apply to Card**, select **Texture Mesh** on the Board. The linked splat
+supplies color and normal detail. Re-bake after changing geometry or UVs.
+See [Gaussian texturing](texture_projection.md).
 
-Right-click **Create Mesh** in the fixed toolbar to set **Mesh Quality**, **Mesh
-Output**, and the external **Python**. Left-click runs those saved defaults:
-
-- **Dense** (default): 512³ extraction, retaining more surface detail at greater
-  memory cost.
-- **Fast**: 256³ extraction for a quicker, coarser result.
-
-The backend cleans sub-threshold components and smooths the extracted surface;
-component removal and topology statistics are reported. This is not automatic
-polygon-budget reduction or deformation-ready retopology.
-
-Remi releases its own warm generation worker before reconstruction to free GPU
-memory. Blender stays interactive. **Cancel Job** stops the selected job.
+Right-click **Create Mesh** to change the mesher settings and output directory.
+Left-click uses those defaults. **Cancel Job** stops the selected job.
 Progress, `mesh.ply`, and `report.json` remain in the unique Mesh Output job
 directory. Failure/cancellation never replaces the source card or scene object.
 

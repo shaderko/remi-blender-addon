@@ -37,6 +37,7 @@ temporary = Path(tempfile.mkdtemp(prefix="remi-board-add-object-"))
 
 class FakeBoard:
     scene = bpy.context.scene
+    motion = canvas.motion.Motion()
     catalog = Catalog()
     positions = {}
     scales = {}
@@ -77,6 +78,7 @@ assert ready, reason
 created = canvas.add_selected_objects(bpy.context)
 assert len(created) == 1
 mesh_asset = created[0]
+assert mesh_asset.id in board.motion.reveals
 assert board.pan == [-7200.0, 4300.0], "Adding a card to free view space changed the pan"
 x, y, w, h = board.card_rect(mesh_asset.id)
 assert 80 <= x and x+w <= board.region[0]-24 and 150 <= y and y+h <= board.region[1]-24

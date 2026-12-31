@@ -83,14 +83,12 @@ def _progress_fraction(phase):
 def can_generate(context):
     session = getattr(context.window_manager, "remi_session", None)
     generation = getattr(context.window_manager, "remi_generation", None)
-    texture = getattr(context.window_manager, "remi_texture", None)
     images = getattr(context.window_manager, "remi_image", None)
     return bool(
         context.mode == "OBJECT"
         and not (session and session.active)
         and not (generation and generation.busy)
         and not (generation and generation.mesh_busy)
-        and not (texture and texture.busy)
         and not (images and images.busy)
         and runtime.job is None
     )

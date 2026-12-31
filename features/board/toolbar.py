@@ -1,12 +1,15 @@
 """Fixed, transparent board action rail. Click runs; right-click edits defaults."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 import time
 
 import bpy
 from bpy.props import StringProperty
 from bpy.types import Operator
+
+from . import motion
 
 
 @dataclass(frozen=True)
@@ -186,7 +189,9 @@ def handle_event(context, board, event, mx, my, dragging):
     if event.type == "MOUSEMOVE":
         hover = tool.id if tool else ""
         if hover != board.toolbar_hover:
+            board.toolbar_previous = board.toolbar_hover
             board.toolbar_hover, board.toolbar_since = hover, time.monotonic()
+            board.toolbar_tip_pending = bool(hover)
         if tool is not None:
             board.hover = None
             return True
@@ -208,7 +213,7 @@ def handle_event(context, board, event, mx, my, dragging):
 
 
 def wants_redraw(board, now):
-    return bool(board.toolbar_hover and now-board.toolbar_since < 0.8)
+    return bool(board.toolbar_hover and board.toolbar_tip_pending and now-board.toolbar_since >= .45)
 
 
 # Small, resolution-independent line icons. They need no texture decoding and
@@ -245,12 +250,13 @@ def _paths(action):
     return [[(5, 5), (5, 19), (19, 19), (19, 5), (5, 5)]]
 
 
-def _strokes(paths, rect, width, color):
+@lru_cache(maxsize=2*len(TOOLS))
+def _stroke_batch(action, rect, width):
     from .canvas import flat_shader, batch_for_shader
     x, y, w, h = rect
     inset, factor = w*0.18, w*0.64/24
     vertices = []
-    for path in paths:
+    for path in _paths(action):
         for a, b in zip(path, path[1:]):
             ax, ay = x+inset+a[0]*factor, y+inset+a[1]*factor
             bx, by = x+inset+b[0]*factor, y+inset+b[1]*factor
@@ -258,10 +264,15 @@ def _strokes(paths, rect, width, color):
             nx, ny = -(by-ay)/length*width/2, (bx-ax)/length*width/2
             vertices.extend(((ax+nx, ay+ny), (ax-nx, ay-ny), (bx+nx, by+ny),
                              (bx+nx, by+ny), (ax-nx, ay-ny), (bx-nx, by-ny)))
+    return batch_for_shader(flat_shader(), "TRIS", {"pos": vertices})
+
+
+def _strokes(action, rect, width, color):
+    from .canvas import flat_shader
     shader = flat_shader()
     shader.bind()
     shader.uniform_float("color", color)
-    batch_for_shader(shader, "TRIS", {"pos": vertices}).draw(shader)
+    _stroke_batch(action, rect, width).draw(shader)
 
 
 def draw(board, now):
@@ -272,10 +283,17 @@ def draw(board, now):
     for tool, rect in buttons(board):
         active, reason = enabled(board, tool)
         hover = board.toolbar_hover == tool.id
-        color = ACCENT if hover and active else (0.78, 0.80, 0.84, 1) if active else (0.38, 0.39, 0.42, 0.6)
-        paths = _paths(tool.id)
-        _strokes(paths, rect, 4, (0.08, 0.085, 0.095, 0.75))
-        _strokes(paths, rect, 1.7, color)
+        color = (.78, .80, .84, 1) if active else (.38, .39, .42, .6)
+        if active and (hover or tool.id == board.toolbar_previous):
+            t = motion.ease((now-board.toolbar_since)/motion.HOVER) if board.motion.enabled else 1.
+            if t < 1:
+                board.motion.fast = True
+            amount = t if hover else 1-t
+            if amount:
+                color = tuple(c+(a-c)*amount for c, a in zip(color, ACCENT))
+                draw_rect(*rect, (1., 1., 1., .05*amount))
+        _strokes(tool.id, rect, 4, (0.08, 0.085, 0.095, 0.75))
+        _strokes(tool.id, rect, 1.7, color)
         if tool.settings:
             x, y, w, h = rect
             draw_rect(x+w-5, y+3, 2, 2, color)
@@ -283,6 +301,7 @@ def draw(board, now):
             hovered = tool, rect, active, reason
     if hovered is None or now-board.toolbar_since < 0.45:
         return
+    board.toolbar_tip_pending = False
     tool, (x, y, w, h), active, reason = hovered
     lines = [tool.title, reason]
     if tool.settings:
@@ -337,5 +356,6 @@ def register():
 
 
 def unregister():
+    _stroke_batch.cache_clear()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

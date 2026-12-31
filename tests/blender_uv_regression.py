@@ -19,16 +19,8 @@ if str(ADDON_PARENT) not in sys.path:
 
 import remi
 from remi.features.uv.engine import ensure_remi_uv
-from remi.features.uv.engine.analysis import analyze_mesh
-from remi.features.uv.engine.blender_bridge import _repair_uv_flips, _seams_from_active_uv
+from remi.features.uv.engine.blender_bridge import backend, validate_existing_uv
 from remi.features.uv.engine.metrics import find_uv_overlaps
-from remi.features.uv.engine.metrics import evaluate_uv
-from remi.features.uv.engine.metrics import _triangle_distortion
-from remi.features.uv.engine.packing import native_packer_available
-from remi.features.uv.engine.settings import get_profile
-from remi.features.uv.engine.fitting import fit_islands
-from remi.features.uv.engine._native import uv_overlaps, uv_boundaries, boundary_contacts, pack_uvs
-from remi.features.uv.engine.blender_bridge import validate_existing_uv
 
 
 def _clean_scene():
@@ -91,7 +83,7 @@ def test_primitives():
 
 
 def test_native_packer_and_smart_quality_guard():
-    assert native_packer_available(), "bundled xatlas extension is unavailable"
+    assert callable(backend().unwrap)
     _clean_scene()
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2)
     obj = bpy.context.active_object
@@ -107,9 +99,7 @@ def test_native_packer_and_smart_quality_guard():
         scale_to_bounds=False,
     )
     bpy.ops.object.mode_set(mode="OBJECT")
-    analysis = analyze_mesh(obj.data)
-    smart_seams = _seams_from_active_uv(obj.data)
-    smart_stats = evaluate_uv(obj.data, analysis, smart_seams, check_overlaps=True)
+    smart_stats = validate_existing_uv(obj)
 
     result = ensure_remi_uv(
         obj,
@@ -133,7 +123,7 @@ def test_native_packer_and_smart_quality_guard():
             "Remi returned a lower-quality atlas than its Smart UV baseline: "
             f"Remi={result.stats.to_dict()}, Smart={smart_stats.to_dict()}"
         )
-    print("PASS native xatlas backend and Smart UV quality guard")
+    print("PASS native remi-uv backend and Smart UV quality guard")
 
 
 def test_face_local_flip_repair():
@@ -158,28 +148,13 @@ def test_face_local_flip_repair():
     for loop, uv in zip(uv_layer.data, bow_tie):
         loop.uv = uv
 
-    analysis = analyze_mesh(mesh)
-    initial = evaluate_uv(mesh, analysis, set(), check_overlaps=True)
+    initial = validate_existing_uv(obj)
     assert initial.flipped_triangles == 1
     assert initial.flipped_faces == [0]
-    warnings = []
-    repaired_stats, repaired_seams, repaired = _repair_uv_flips(
-        obj,
-        mesh,
-        analysis,
-        set(),
-        get_profile("BALANCED"),
-        512,
-        4,
-        initial,
-        set(),
-        warnings,
-    )
-    assert repaired, "face-local flip repair was not accepted"
-    assert repaired_stats.valid, repaired_stats.to_dict()
-    assert isinstance(repaired_seams, set)
-    assert any("flipped UV" in warning for warning in warnings)
-    print("PASS face-local flipped UV repair")
+    repaired = ensure_remi_uv(obj, profile_id="BALANCED", texture_size=512)
+    assert repaired.created and repaired.stats.valid, repaired.error
+    assert len(mesh.polygons) == 1 and len(mesh.loops) == 4
+    print("PASS folded UV repair without splitting a quad")
     _run_primitive(
         "torus",
         lambda: bpy.ops.mesh.primitive_torus_add(major_segments=24, minor_segments=10),
@@ -261,9 +236,15 @@ def test_repeatability():
 
 def test_large_mesh_native_route_and_cached_reuse():
     _clean_scene()
-    bpy.ops.mesh.primitive_grid_add(x_subdivisions=110, y_subdivisions=110, size=2.0)
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=320, y_subdivisions=320, size=2.0)
     obj = bpy.context.active_object
     obj.name = "LargeUvFlow"
+    assert len(obj.data.vertices) >= 100000
+    xyz = np.empty((len(obj.data.vertices), 3), dtype=np.float32)
+    obj.data.vertices.foreach_get("co", xyz.ravel())
+    xyz[:, 2] = .05 * np.sin(xyz[:, 0] * 5) * np.cos(xyz[:, 1] * 6)
+    obj.data.vertices.foreach_set("co", xyz.ravel())
+    obj.data.update()
     while obj.data.uv_layers:
         obj.data.uv_layers.remove(obj.data.uv_layers[0])
 
@@ -275,16 +256,16 @@ def test_large_mesh_native_route_and_cached_reuse():
         replace_existing=True,
     )
     _assert_valid(result, "large-mesh native route")
-    assert result.solver.startswith("XATLAS_LARGE_MESH+")
+    assert result.chart_count < 100 and result.stats.conformal_p95 < 1.2
+    assert len(obj.data.vertices) == len(xyz)
+    assert all(len(p.vertices) == 4 for p in obj.data.polygons)
+    assert result.solver.startswith("remi-uv ")
 
     # Verify the native atlas once with the exact validator, then ensure the
     # session-only trusted path reuses that result instead of running it again.
-    exact = evaluate_uv(
-        obj.data,
-        analyze_mesh(obj.data),
-        _seams_from_active_uv(obj.data),
-        check_overlaps=True,
-    )
+    saved = obj.pop("remi_uv_fingerprint")
+    exact = validate_existing_uv(obj)
+    obj["remi_uv_fingerprint"] = saved
     assert exact.valid, exact.to_dict()
     reused = ensure_remi_uv(
         obj,
@@ -315,7 +296,7 @@ def test_pathological_overlap_validation_is_bounded():
     for loop_index, loop in enumerate(uv_layer.data):
         loop.uv = triangle_uvs[loop_index % 3]
 
-    stats = evaluate_uv(mesh, analyze_mesh(mesh), set(), check_overlaps=True)
+    stats = validate_existing_uv(bpy.data.objects.new("Stacked Test", mesh))
     expected_cap = 4096
     assert stats.overlap_pairs == expected_cap, stats.to_dict()
     assert stats.overlaps_checked and not stats.overlap_pairs_complete
@@ -387,48 +368,45 @@ def test_registered_operator():
     print("PASS registered operator and defaults")
 
 
+def planar_atlas(uv, triangles, resolution, gap):
+    xyz = np.column_stack((uv, np.zeros(len(uv))))
+    result = backend().unwrap(xyz, triangles, resolution=resolution, gap=gap)
+    stats = result["stats"]
+    assert stats["valid"] and not stats["overlap_pairs"], stats
+    packed = np.zeros_like(uv, dtype=np.float64)
+    packed[triangles] = result["uvs"]
+    return packed, stats
+
+
 def test_continuous_gap_fitting_and_shared_scale():
     triangles = np.asarray(((0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)), dtype=np.uint32)
-    charts = np.asarray((0, 0, 1, 1), dtype=np.uint32)
+    uv = np.array(((0,0), (1,0), (1,1), (0,1), (2,0), (3,0), (3,1), (2,1)), dtype=float)
     for gap in (0, 1, 2, 3, 4, 9, 32):
-        # Two almost packed square islands, with one extra pixel to recover.
-        separation = (gap + 1) / 512
-        width = (1 - separation) / 2 - 0.0002
-        uv = np.asarray(((0.0001, .2), (width + .0001, .2),
-                         (width + .0001, .2 + width), (.0001, .2 + width),
-                         (1-width-.0001, .2), (1-.0001, .2),
-                         (1-.0001, .2+width), (1-width-.0001, .2+width)))
-        fitted = fit_islands(uv, triangles, charts, 512, gap, attempts=32)
-        boundary = uv_boundaries(fitted, triangles, charts)
-        distance = boundary_contacts(fitted[boundary["vertices"]], boundary["charts"], 0.0)["minimum_gap"] * 512
+        fitted, stats = planar_atlas(uv, triangles, 512, gap)
+        distance = stats["minimum_gap_px"]
         assert gap - .001 <= distance < gap + .08, (gap, distance)
-        assert not len(uv_overlaps(fitted, triangles, 1)["pairs"])
         assert fitted.min() >= -1e-7 and fitted.max() <= 1.0000001
         scales = []
         for start in (0, 4):
             x = fitted[start + 1] - fitted[start]
             y = fitted[start + 3] - fitted[start]
-            scales.append(np.linalg.norm(x) / width)
-            assert abs(np.dot(x, y)) < 1e-7, "fitting sheared an island"
+            scales.append(np.linalg.norm(x))
+            assert abs(np.dot(x, y)) < 1e-7, "packing sheared an island"
             assert abs(np.linalg.norm(x) - np.linalg.norm(y)) < 1e-7
         assert abs(scales[0] - scales[1]) < 1e-6, "islands received independent scales"
-    print("PASS exact edge gaps and common-scale continuous fitting")
+    print("PASS exact edge gaps and common scale")
 
 
 def test_native_packing_preserves_thin_shapes_and_relative_area():
-    from mathutils import Vector
     for size in (1.0e-8, 1.0, 1.0e8):
-        points = [Vector((0, 0, 0)), Vector((size, 0, 0)), Vector((0, size, 0))]
-        distortion, _ = _triangle_distortion(points, ((0, 0), (.1, 0), (0, .1)))
-        assert distortion is not None and abs(distortion - 1) < 1e-6
+        _, stats = planar_atlas(np.array(((0,0), (size,0), (0,size))), np.array([[0,1,2]]), 512, 4)
+        assert abs(stats["conformal_p95"] - 1) < 1e-6
     uv = np.asarray(((0, 0), (10, 0), (10, 10), (0, 10),
                      (20, 0), (21, 0), (21, 1), (20, 1),
                      (30, 0), (31, 0), (30, .0005)), dtype=np.float32)
     triangles = np.asarray(((0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7), (8, 9, 10)), dtype=np.uint32)
-    charts = np.asarray((0, 0, 1, 1, 2), dtype=np.uint32)
-    result = pack_uvs(uv, triangles, charts, 256, 4)
-    assert result["atlas_count"] == 1
-    packed = np.asarray(result["uvs"], dtype=np.float64)
+    packed, stats = planar_atlas(uv, triangles, 256, 4)
+    assert stats["chart_count"] == 3
     scales = []
     for corners in ((0, 1, 3), (4, 5, 7), (8, 9, 10)):
         a, b, c = corners
@@ -448,7 +426,7 @@ def test_shared_topology_overlaps_and_exact_repair_counts():
     layer = mesh.uv_layers.new(name="Stacked")
     for i, loop in enumerate(layer.data):
         loop.uv = ((.1, .1), (.9, .1), (.1, .9))[i % 3]
-    stats = evaluate_uv(mesh, analyze_mesh(mesh), set(), True)
+    stats = validate_existing_uv(bpy.data.objects.new("Overlap Test", mesh))
     assert stats.overlap_pairs == 1 and not stats.valid
     bpy.data.meshes.remove(mesh)
 
@@ -462,7 +440,7 @@ def test_shared_topology_overlaps_and_exact_repair_counts():
         x, y = (cell % 101) * .009, (cell // 101) * .009
         for k, xy in enumerate(((x, y), (x+.008, y), (x, y+.008))):
             layer.data[i*3+k].uv = xy
-    stats = evaluate_uv(mesh, analyze_mesh(mesh), set(), True)
+    stats = validate_existing_uv(bpy.data.objects.new("Overlap Test", mesh))
     assert stats.overlap_pairs == 210, stats.to_dict()
     assert stats.overlap_pairs_complete and stats.overlaps_checked
     bpy.data.meshes.remove(mesh)
@@ -492,11 +470,13 @@ def test_cache_invalidation_bake_validation_and_failure_rollback():
     coordinates = [tuple(loop.uv) for loop in obj.data.uv_layers.active.data]
     seams = [edge.use_seam for edge in obj.data.edges]
     name = obj.data.uv_layers.active.name
-    with patch.object(bridge, "unwrap_candidates", return_value=[]), \
-         patch.object(bridge, "_run_unwrap", side_effect=RuntimeError("test failure")), \
-         patch.object(bridge, "_smart_fallback", side_effect=RuntimeError("test failure")):
+    with patch.object(bridge, "backend", side_effect=RuntimeError("test failure")):
         failed = ensure_remi_uv(obj, replace_existing=True)
     assert not failed.success
+    with patch.object(bridge, "_uv_fingerprint", side_effect=RuntimeError("test post-write failure")):
+        failed = ensure_remi_uv(obj, texture_size=1024, replace_existing=True)
+    assert not failed.success and obj["remi_uv_texture_size"] == 512
+    assert validate_existing_uv(obj).valid
     assert coordinates == [tuple(loop.uv) for loop in obj.data.uv_layers.active.data]
     assert seams == [edge.use_seam for edge in obj.data.edges]
     assert name == obj.data.uv_layers.active.name
@@ -529,6 +509,15 @@ def test_material_boundaries_and_pixel_padding():
     material_result = ensure_remi_uv(obj, profile_id="BALANCED", replace_existing=True)
     _assert_valid(material_result, "material panels")
     assert material_result.chart_count == 2, "material transition was not used as a chart boundary"
+    mesh.polygons[1].material_index = 0
+    shared = next(e for e in mesh.edges if set(e.vertices) == {1, 4})
+    shared.use_edge_sharp = True
+    assert ensure_remi_uv(obj, replace_existing=True).chart_count == 2
+    shared.use_edge_sharp = False
+    assert ensure_remi_uv(obj, replace_existing=True).chart_count == 1
+    shared.use_seam = True
+    assert ensure_remi_uv(obj, replace_existing=True).chart_count == 2
+    assert ensure_remi_uv(obj, replace_existing=True, preserve_existing_seams=False).chart_count == 1
 
     _clean_scene()
     bpy.ops.mesh.primitive_cube_add()

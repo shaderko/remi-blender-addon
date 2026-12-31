@@ -16,12 +16,13 @@ SCENE_SETTINGS = {
         subtype="FACTOR", description="Triangle fraction per LOD, relative to LOD0 (50%, 25%, 12.5%)"),
     "remesh_backend": EnumProperty(
             name="Remesh Method",
-            description="Choose the fast standard voxel flow or the slower fitted closing-volume reconstruction",
+            description="Choose a surface reconstruction method",
             items=[
-                ("VOXEL", "Voxel Remesh", "Fast original Remi SDF voxel remesh"),
+                ("VOXEL", "Blender SDF", "Optional Geometry Nodes remesh for SDF smoothing, fillet and hybrid closing"),
                 ("VOLUME", "Closing Volume", "Slower high-resolution volume reconstruction that closes holes and fits back to source surfaces and sharp features"),
+                ("NATIVE", "Remi Voxel", "Rebuild a triangle surface with the native CPU remesher"),
             ],
-            default="VOXEL",
+            default="NATIVE",
         ),
     "use_sdf_remesh": BoolProperty(
             name="Repair / Remesh",
@@ -71,8 +72,23 @@ SCENE_SETTINGS = {
         ),
     "use_decimation": BoolProperty(
             name="Decimation",
-            description="Enable MeshLab decimation step in the pipeline",
+            description="Enable adaptive surface reduction",
             default=True,
+        ),
+    "decimation_target_vertices": IntProperty(
+            name="Target Vertices",
+            description="Global vertex budget. Zero uses the triangle or percentage target",
+            default=0, min=0, max=2000000000,
+        ),
+    "decimation_distance_power": FloatProperty(
+            name="Camera Weight",
+            description="Favor detail near the scene camera. Zero makes reduction view independent",
+            default=0.0, min=0.0, max=2.0,
+        ),
+    "decimation_detail": FloatProperty(
+            name="Detail Weight",
+            description="Extra priority for high curvature and creases",
+            default=1.0, min=0.0, max=10.0,
         ),
     "decimation_target_faces": IntProperty(
             name="Target Triangles",
@@ -81,7 +97,7 @@ SCENE_SETTINGS = {
         ),
     "decimation_passes": IntProperty(
             name="Decimation Passes",
-            description="Number of sequential quadric edge collapse passes",
+            description="Compound the keep fraction this many times for one global reduction",
             default=6,
             min=1,
             max=20,
@@ -96,13 +112,13 @@ SCENE_SETTINGS = {
         ),
     "decimation_preserve_detail": BoolProperty(
             name="Preserve Detail",
-            description="Use normal preservation and planar quadrics during MeshLab decimation",
+            description="Give more of the vertex budget to curved surfaces and sharp features",
             default=True,
         ),
     "decimation_with_texture": BoolProperty(
             name="Keep Texture",
             description=(
-                "Preserve the render UV channel and original material graphs during MeshLab decimation"
+                "Preserve all UV channels and original material graphs during adaptive reduction"
             ),
             default=False,
         ),

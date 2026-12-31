@@ -16,9 +16,10 @@ from test_cloud_generation import FixtureServer,native_gaussians,png_image
 spec=importlib.util.spec_from_file_location('remi',ROOT/'__init__.py',submodule_search_locations=[str(ROOT)])
 remi=importlib.util.module_from_spec(spec);sys.modules['remi']=remi;spec.loader.exec_module(remi)
 remi.register()
-from remi.features.cloud import tick,Remi_PT_BoardCloud
+from remi.features.cloud import tick,Remi_PT_BoardCloud,board_sync
 from remi.features.cloud.generation import ApiGenerationJob,start_image
 from remi.integrations.remi_cloud.client import runtime as cloud
+from remi.integrations.remi_cloud.jobs import sha
 from remi.features.images import operators as images
 from remi.features.images.gallery import gallery
 from remi.features.images.panel import Remi_PT_ImageSettings,draw_create
@@ -98,6 +99,29 @@ try:
     last=[json.loads(r['body']) for r in server.requests if r['path']=='/api/v1/jobs' and r['method']=='POST'][-1]
     assert last['operation']=='generate' and last['options']=={'seed':77,'gaussianCount':32768}
     assert not context.window_manager.remi_generation.busy
+    # A synced board image must retain the original input ID. The worker
+    # verifies bytes, even if a stale marker still reports the old digest.
+    assert len(server.uploads)==1
+    original_id=last["inputFileIds"][0]
+    parent.settings["cloud"]={"file_id":original_id,"sha256":sha(source.read_bytes()),
+                               "scope":board_sync.scope(cloud.workspace_status()),"signature":board_sync.signature(parent)}
+    def generate_from_board():
+        result=catalog.derive(parent.id,"SPLAT","GENERATE_3D",options)
+        runner.start(context,catalog,result)
+        wait(lambda:runner.tick(context,catalog) and result.state in {"READY","ERROR"})
+        assert result.state=="READY",result.status
+        sent=[r for r in server.requests if r["path"]=="/api/v1/jobs" and r["method"]=="POST"]
+        return json.loads(sent[-1]["body"])["inputFileIds"][0]
+    assert generate_from_board()==original_id and len(server.uploads)==1
+    source.write_bytes(png_image(512))
+    parent.settings["cloud"]["signature"]=board_sync.signature(parent)
+    assert generate_from_board()!=original_id and len(server.uploads)==2
+    assert sum(r["path"]=="/api/v1/files" for r in server.requests)==2
+    parent.settings["cloud"]["scope"]+="different"
+    before=len(server.jobs)
+    try:generate_from_board();raise AssertionError("A foreign image was submitted")
+    except RuntimeError as error:assert "original Cloud project" in str(error)
+    assert len(server.jobs)==before and len(server.uploads)==2
     # Local/API is a choice of execution, not a second generation settings object.
     gs.engine="NCM_LOCAL"
     gs.backend='LOCAL';local_layout=Layout();draw_generation_settings(local_layout,context)

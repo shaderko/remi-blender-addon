@@ -70,7 +70,8 @@ def enabled():
 def click_tool(key, button="LEFTMOUSE"):
     rect = next(rect for tool, rect in toolbar.buttons(canvas.BOARD) if tool.id == key)
     region = canvas.window_region(canvas.board_area(canvas.BOARD))
-    x, y = int(region.x+rect[0]+rect[2]/2), int(region.y+rect[1]+rect[3]/2)
+    scale = canvas.ui_scale()
+    x, y = int(region.x+(rect[0]+rect[2]/2)*scale), int(region.y+(rect[1]+rect[3]/2)*scale)
     window.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
     window.event_simulate(type=button, value="PRESS", x=x, y=y)
     window.event_simulate(type=button, value="RELEASE", x=x, y=y)
@@ -115,7 +116,7 @@ def advance():
         geometry = [(tool.id, rect) for tool, rect in toolbar.buttons(board)]
         for selection, expected in ((set(), {"import"}),
                                     ({"image"}, {"import", "generate3d", "export"}),
-                                    ({"splat"}, {"import", "mesh", "add3d", "export"}),
+                                    ({"splat"}, {"import", "mesh", "editmesh", "add3d", "export"}),
                                      ({"mesh"}, {"import", "flow", "texture", "lods", "editmesh", "add3d", "export"}),
                                     ({"image", "splat"}, {"import"})):
             board.selected = selection
@@ -214,13 +215,15 @@ def advance():
         pan_origin = list(board.pan)
         rect = toolbar.buttons(board)[0][1]
         region = canvas.window_region(canvas.board_area(board))
-        x, y = int(region.x+rect[0]+rect[2]/2), int(region.y+rect[1]+rect[3]/2)
+        scale = canvas.ui_scale()
+        x, y = int(region.x+(rect[0]+rect[2]/2)*scale), int(region.y+(rect[1]+rect[3]/2)*scale)
         window.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
         window.event_simulate(type="MIDDLEMOUSE", value="PRESS", x=x, y=y)
         window.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x+23, y=y-17)
         window.event_simulate(type="MIDDLEMOUSE", value="RELEASE", x=x+23, y=y-17)
     elif step == 18:
-        assert board.pan == [pan_origin[0]+23, pan_origin[1]-17], (board.pan, pan_origin)
+        scale = canvas.ui_scale()
+        np.testing.assert_allclose(board.pan, [pan_origin[0]+23/scale, pan_origin[1]-17/scale])
         assert board.selected == {"mesh"} and len(board.catalog.assets) == 7
         assert board.pan_drag is None and not board.toolbar_pressed
         assert [(tool.id, rect) for tool, rect in toolbar.buttons(board)] == geometry

@@ -3,7 +3,7 @@
 import textwrap
 
 from ..application import get_application
-from ..flow import selected_document, automatic_actions, DEFAULT_ACTIONS
+from ..flow import selected_document, automatic_actions, stage_label, DEFAULT_ACTIONS
 
 
 def draw_flow_controls(layout, context, *, include_run=True):
@@ -24,10 +24,11 @@ def draw_flow_controls(layout, context, *, include_run=True):
         for registered in automatic_actions():
             row = box.row(align=True)
             step = next((s for s in flow.steps if s.action_id == registered.id), None)
+            label = stage_label(registered.id, context.scene.remi_settings.remesh_backend)
             if step:
-                row.prop(step, "enabled", text=registered.action.name)
+                row.prop(step, "enabled", text=label)
             else:
-                row.label(text=registered.action.name, icon="CHECKBOX_HLT" if registered.id in DEFAULT_ACTIONS else "CHECKBOX_DEHLT")
+                row.label(text=label, icon="CHECKBOX_HLT" if registered.id in DEFAULT_ACTIONS else "CHECKBOX_DEHLT")
             button = row.operator("remi.edit_flow_stage", text="", icon="PREFERENCES")
             button.action_id = registered.id
         box.prop(flow, "show_settings", text="Stage Settings", icon="TRIA_DOWN" if flow.show_settings else "TRIA_RIGHT", emboss=False)
@@ -35,14 +36,11 @@ def draw_flow_controls(layout, context, *, include_run=True):
             action = get_application().features.action(flow.edit_action)
             if action and action.action.automatic:
                 settings_box = box.box()
-                settings_box.label(text=action.action.name)
+                settings_box.label(text=stage_label(action.id, context.scene.remi_settings.remesh_backend))
                 action.feature.draw_automatic_settings(settings_box, context, action.action)
     elif document:
         for index, action_id in enumerate(document["actions"], 1):
-            action = get_application().features.require_action(action_id)
-            label = "Voxel Remesh" if action_id == "REMESH" and document["settings"].get("remesh_backend") == "VOXEL" else action.action.name
-            label = "MeshLab Decimation" if action_id == "DECIMATE" else label
-            label = "UV Unwrap" if action_id == "UV" else label
+            label = stage_label(action_id, document["settings"].get("remesh_backend", "NATIVE"))
             box.label(text=f"{index}. {label}")
     box.operator("remi.save_flow_preset", text="Save Current Settings as Preset", icon="ADD")
     if include_run:

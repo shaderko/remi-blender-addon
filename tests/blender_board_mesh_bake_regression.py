@@ -171,6 +171,9 @@ try:
         print((job.directory / "worker.log").read_text(encoding="utf-8", errors="replace"), flush=True)
         raise
     assert artifact.is_file() and artifact.suffix == ".glb" and artifact.stat().st_size > 20
+    report = json.loads(artifact.with_name("report.json").read_text())
+    assert report["backend"] == "remi-bake" and report["hits"] > 0, report
+    assert report["ao_samples"] == bpy.context.scene.remi_settings.bake_ao_samples
     native = artifact.with_name("asset.blend")
     assert native.is_file(), native
     runner.tick(bpy.context, board.catalog)
@@ -222,6 +225,32 @@ try:
     bpy.ops.export_scene.gltf(filepath=str(reexport), export_format="GLB", use_selection=True)
     check_glb(reexport)
     print("BAKE ARTIFACT", artifact, flush=True)
+finally:
+    if job.poll() is None:
+        job.cancel()
+
+# Bake an unlinked card's own materials without altering the input or its links.
+bpy.context.scene.remi_settings.bake_include_metallic = True
+bpy.context.scene.remi_settings.bake_ao_samples = 4
+assert bpy.ops.remi_board.create_textured_mesh("EXEC_DEFAULT", asset_id=source.id,
+                                               own_materials=True) == {"FINISHED"}
+own = board.catalog.assets[next(iter(board.selected))]
+assert own.parent == source.id and own.links["texture_source"] == source.id
+assert own.settings["source_mesh"] == own.settings["mesh_artifact"]
+assert own.settings["texture"]["include_metallic"]
+runner.start(bpy.context, board.catalog, own)
+job = runner.job
+try:
+    deadline = time.monotonic() + 120
+    while job.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.25)
+    assert job.poll() is not None, "Direct bake timed out"
+    artifact = job.result()
+    report = json.loads(artifact.with_name("report.json").read_text())
+    assert report["direct"] and report["misses"] == 0 and report["ao_samples"] == 4, report
+    assert (artifact.with_name("textures") / "bake_metallic.png").is_file()
+    check_glb(artifact)
+    assert source.document() == input_cards[0] and source_glb.read_bytes() == input_bytes[0]
 finally:
     if job.poll() is None:
         job.cancel()

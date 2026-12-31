@@ -1,7 +1,8 @@
-"""Real mouse regression: marquee, group movement, and MMB pan anywhere."""
+"""Blender input regression for selection, card movement and board navigation."""
 
 from datetime import datetime
 import importlib.util
+import math
 import os
 from pathlib import Path
 import sys
@@ -50,6 +51,14 @@ def click(x, y, **modifiers):
     mouse("LEFTMOUSE", "RELEASE", x, y, **modifiers)
 
 
+def gesture(kind, x, y, dx, dy, **modifiers):
+    # Seed mouse_prev_* exactly as Blender does for a trackpad event.
+    if kind == "TRACKPADZOOM":
+        dx, dy = dx/canvas.ui_scale(), dy/canvas.ui_scale()
+    mouse("MOUSEMOVE", "NOTHING", x-dx, y-dy, **modifiers)
+    mouse(kind, "NOTHING", x, y, **modifiers)
+
+
 def centre(identifier):
     x, y, w, h = canvas.BOARD.card_rect(identifier)
     return x+w/2, y+h/2
@@ -93,8 +102,10 @@ def advance():
             x, y = centre("a")
             mouse("MOUSEMOVE", "NOTHING", x, y)
             mouse("LEFTMOUSE", "PRESS", x, y)
+            mouse("TRACKPADPAN", "NOTHING", x+20, y+10)
             mouse("MOUSEMOVE", "NOTHING", x+45, y+30)
         elif step == 5:
+            assert board.pan == [60, 350], "Scroll momentum disrupted a card drag"
             assert board.selected == {"a", "b"}
             assert board.positions["a"] == [45, 30] and board.positions["b"] == [245, 30], board.positions
             assert board.positions["c"] == [400, 0]
@@ -204,10 +215,50 @@ def advance():
             assert toolbar.enabled(board, toolbar.BY_ID["add3d"])[0]
             assert bpy.ops.remi_board.unlink_texture(asset_id=target.id) == {"FINISHED"}
             assert "texture_source" not in target.links
+            board.zoom, board.pan = 1.0, [60.0, 350.0]
+            board.selected = {"a", "b"}
+            board.focused = True
+            board.last_navigation = 0.0
+            gesture("TRACKPADPAN", *centre("c"), 32, -24)
+        elif step == 15:
+            assert board.pan == [92, 326] and board.zoom == 1, (board.pan, board.zoom)
+            assert board.focused and board.selected == {"a", "b"}
+            assert board.positions["c"] == [400, 0] and board.pan_drag is None
+            assert board.last_navigation > 0
+            gesture("TRACKPADZOOM", *centre("c"), -12, 0)
+        elif step == 16:
+            assert 1 < board.zoom < 1.15, board.zoom
+            assert math.dist(centre("c"), (567, 401)) < .01, centre("c")
+            gesture("TRACKPADZOOM", 567, 401, 12, 0)
+        elif step == 17:
+            assert math.isclose(board.zoom, 1) and math.dist(board.pan, (92, 326)) < .01
+            board.composer = "Line\n"*12
+            canvas.editor_layout(board, board.region[0])
+            x, y, w, h = board.bar_rect
+            for _ in range(3):
+                gesture("TRACKPADPAN", x+w/2, y+h/2, 0, canvas.LINE_H/3)
+        elif step == 18:
+            assert math.isclose(board.text_scroll, 1), board.text_scroll
+            assert math.isclose(board.zoom, 1) and math.dist(board.pan, (92, 326)) < .01
+            click(board.text_x, board.text_top - canvas.LINE_H/2)
+            mouse("WHEELUPMOUSE", "PRESS", 567, 401)
+        elif step == 19:
+            assert board.caret == board.text_lines[1][0], board.caret
+            assert math.isclose(board.zoom, 1.15)
+            assert math.dist(centre("c"), (567, 401)) < .01
+            gesture("TRACKPADPAN", 567, 401, 0, -30, ctrl=True)
+        elif step == 20:
+            assert board.zoom > 1.15 and math.dist(centre("c"), (567, 401)) < .01
+            gesture("TRACKPADZOOM", 567, 401, -240, 0)
+        elif step == 21:
+            assert board.zoom == 3.0 and math.dist(centre("c"), (567, 401)) < .01
+            gesture("TRACKPADZOOM", 567, 401, 500, 0)
+        elif step == 22:
+            assert board.zoom == .12 and math.dist(centre("c"), (567, 401)) < .01
             remi.unregister()
             assert canvas.before_save not in bpy.app.handlers.save_pre
             print(f"REMI_BOARD_INPUT_SMOKE_OK: {OUTPUT}", flush=True)
-            (OUTPUT / "passed.txt").write_text("Mouse selection, movement, panning and graph links at display DPI.")
+            (OUTPUT / "passed.txt").write_text("Mouse and trackpad navigation, prompt scrolling, selection and graph links.")
             bpy.ops.wm.quit_blender()
             return None
         step += 1

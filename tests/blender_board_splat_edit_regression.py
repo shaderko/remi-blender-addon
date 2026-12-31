@@ -106,7 +106,12 @@ with tempfile.TemporaryDirectory(prefix="remi-splat-edit-") as temporary:
             asset.settings["cloud"] = {"scope": sync.scope, "card_id": "shared-card", "file_id": "old-file", "signature": "old-signature"}
             board.positions = {};board.order = [asset.id];board.scales = {}
             with mock.patch.object(board_sync, "current", return_value=value), mock.patch.object(sync, "command", return_value="upload-1") as command:
+                # A worker scope alone cannot turn local edits into shared uploads.
                 sync.collect(bpy.context)
+                command.assert_not_called()
+                owner[board_sync.SCOPE_KEY] = sync.scope
+                sync.collect(bpy.context)
+                owner.pop(board_sync.SCOPE_KEY)
             args = command.call_args_list[0]
             assert args.args[1] == "asset" and args.kwargs["card_id"] == "shared-card"
             assert args.kwargs["path"] == asset.artifact and args.kwargs["expected_file_id"] == "old-file"

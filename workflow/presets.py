@@ -89,6 +89,9 @@ def checked_settings(settings, values):
     """Validate all fields before assigning any; Blender otherwise silently clamps."""
     result = capture_settings(settings, defaults=True)
     for name, value in values.items():
+        # Older full-flow presets serialized these retired bake switches.
+        if name in {"bake_half_scale", "use_baking"} and isinstance(value, bool):
+            continue
         prop = settings.bl_rna.properties.get(name)
         if name not in result or prop is None:
             raise ValueError(f"Unknown preset setting: {name}")

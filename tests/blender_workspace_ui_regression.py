@@ -78,7 +78,7 @@ try:
     image_settings.output = str(ROOT / "tests" / "__no_generated_images__")
     assert wm.remi_ui.workspace == "OPTIMIZE"
     choices = wm.remi_ui.bl_rna.properties["workspace"].enum_items
-    assert {item.identifier for item in choices} == {"OPTIMIZE", "TEXTURE"}
+    assert {item.identifier for item in choices} == {"OPTIMIZE"}
     original = bpy.context.active_object
     bpy.context.view_layer.objects.active = None
     entries = draw()
@@ -161,7 +161,6 @@ try:
     assert {"remi.start_session", "remi.run_full_flow"} <= operators
     assert "remi.generate_image" not in operators and "remi.add_image" not in operators
 
-    wm.remi_ui.workspace = "TEXTURE"
     wm.remi_session.active = True
     assert active_workspace(bpy.context) == "OPTIMIZE"
     assert not bpy.ops.remi.select_workspace.poll()

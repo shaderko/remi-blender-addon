@@ -81,7 +81,7 @@ class WorkspaceClient:
     def patch(self,cards,*,only_missing=False):
         return self.session.api("PATCH","/board/cards",payload={"cards":positions(cards,write=True),"onlyMissing":bool(only_missing)})
 
-    def upload(self,path,key):
+    def upload(self,path,key,*,board_card_id=None):
         path=Path(path).resolve(strict=True)
         content_type={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp",".glb":"model/gltf-binary",".ply":"application/ply",".splat":"application/octet-stream"}.get(path.suffix.lower())
         limit=(20 if content_type and content_type.startswith("image/") else 16 if path.suffix.lower()==".splat" else 100)*1024*1024
@@ -89,7 +89,9 @@ class WorkspaceClient:
         body=path.read_bytes()
         if len(body)>limit:raise CloudError("The source grew past its upload limit.")
         checksum=hashlib.sha256(body).hexdigest()
-        value=self.session.api("POST","/files?"+urlencode({"filename":"asset"+path.suffix.lower()}),body=body,headers={"Content-Type":content_type,"Idempotency-Key":key},timeout=300)
+        headers={"Content-Type":content_type,"Idempotency-Key":key}
+        if board_card_id is not None:headers["X-Remi-Board-Card"]=card_id(board_card_id)
+        value=self.session.api("POST","/files?"+urlencode({"filename":"asset"+path.suffix.lower()}),body=body,headers=headers,timeout=300)
         file=value.get("file");parsed=CloudFile.parse(file)
         if parsed.sha256!=checksum or parsed.bytes!=len(body):raise CloudError("The upload receipt did not match the source file.")
         return file
@@ -182,6 +184,23 @@ class WorkspaceClient:
             identifier(cursor)
             if cursor in seen or len(jobs)>5000:raise CloudError("Cloud history exceeds the project limit.")
             seen.add(cursor)
+        return self._snapshot(board,jobs,download_files=download_files,resolve_files=resolve_files)
+
+    def refresh_jobs(self,snapshot,job_ids):
+        """Apply a bounded job-only update to this project's metadata snapshot."""
+        if not 1<=len(job_ids)<=25:raise CloudError("Invalid job update count.")
+        jobs={row["id"]:row for row in snapshot["jobs"]}
+        for key in dict.fromkeys(identifier(value) for value in job_ids):
+            try:row=self.session.api("GET","/jobs/"+key).get("job")
+            except CloudError as error:
+                if error.status!=404 or error.code=="project_access_changed":raise
+                jobs.pop(key,None)
+                continue
+            if Job.parse(row).id!=key:raise CloudError("Unexpected job identity in project update.")
+            jobs[key]=row
+        return self._snapshot(snapshot,list(jobs.values()),download_files=False,resolve_files=False)
+
+    def _snapshot(self,board,jobs,*,download_files,resolve_files):
         inputs={a["id"]:a for a in board["inputs"]}
         assets=[]
         for row in jobs:

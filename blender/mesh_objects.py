@@ -3,6 +3,32 @@
 from __future__ import annotations
 
 import bpy
+import bmesh
+
+
+def weld_flow_mesh(obj: bpy.types.Object, scene: bpy.types.Scene) -> None:
+    """Reconnect split surfaces within 0.0001 m, preserving UVs on face corners."""
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(obj.data)
+        linear = obj.matrix_world.to_3x3()
+        scale = scene.unit_settings.scale_length or 1.0
+        verts = list(bm.verts)
+        coordinates = [vert.co.copy() for vert in verts]
+        for vert, coordinate in zip(verts, coordinates):
+            vert.co = linear @ coordinate
+        targetmap = bmesh.ops.find_doubles(bm, verts=verts, dist=0.0001 / scale)["targetmap"]
+        if not targetmap:
+            return
+        for vert, coordinate in zip(verts, coordinates):
+            vert.co = coordinate
+        bmesh.ops.weld_verts(bm, targetmap=targetmap)
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        bm.to_mesh(obj.data)
+        obj.data.update()
+    finally:
+        bm.free()
 
 
 def duplicate_object(

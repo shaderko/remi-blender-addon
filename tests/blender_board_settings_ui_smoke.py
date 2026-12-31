@@ -112,7 +112,15 @@ def advance():
         elif step == 5:
             screenshot("settings-flow.png")
             host = settings_window.active_window
-            host.scroll = host.max_scroll
+            assert host.max_scroll > 0
+            region = canvas.window_region(host.area)
+            pan = SimpleNamespace(type="TRACKPADPAN", value="NOTHING", mouse_x=region.x+100,
+                                  mouse_y=region.y+180, mouse_prev_y=region.y+160)
+            host.modal(bpy.context, pan)
+            assert 0 < host.scroll < host.max_scroll
+            pan.mouse_prev_y = pan.mouse_y - 10000
+            host.modal(bpy.context, pan)
+            assert host.scroll == host.max_scroll
         elif step == 6:
             screenshot("settings-flow-scroll.png")
             host = settings_window.active_window

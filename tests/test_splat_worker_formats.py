@@ -12,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from integrations.triposplat.splat_data import save, save_native
-from integrations.splat_project.worker import _load_splats as texture_load
+from integrations.splat_texture import load_splats as texture_load
 from integrations.splat_mesh.client import MeshJob, executable_path
 from integrations.splat_mesh.settings import MeshSettings
 
@@ -35,6 +35,7 @@ class WorkerFormatTests(unittest.TestCase):
                     path = Path(temporary) / name
                     writer(path, arrays())
                     for key, value in texture_load(path).items():
+                        self.assertTrue(value.flags.c_contiguous)
                         np.testing.assert_array_equal(value, arrays()[key])
 
     def test_invalid_and_pickled_files_never_invoke_pickle(self):

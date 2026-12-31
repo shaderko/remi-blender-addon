@@ -39,7 +39,7 @@ def create_candidate(
             report["backend"] = "VOLUME"
         return result, error, report
 
-    report = {"backend": "VOXEL", "voxel_size": settings.voxel_size,
+    report = {"backend": settings.remesh_backend, "voxel_size": settings.voxel_size,
               "surface_offset_voxels": settings.voxel_surface_offset}
     if settings.use_hole_repair and settings.hole_repair_method in {"ALPHA_WRAP", "VOLUME"}:
         result, error, patch_report = _guided_hole_patches(
@@ -58,6 +58,12 @@ def create_candidate(
         result.select_set(True)
         bpy.context.view_layer.objects.active = result
         _prepare_hole_repair(result, settings)
+        if settings.remesh_backend == "NATIVE":
+            from .native_bridge import rebuild
+            if settings.use_hole_repair and settings.hole_repair_method == "HYBRID":
+                raise ValueError("For hybrid closing, run Repair first or choose Blender SDF")
+            report.update(rebuild(result, settings))
+            return result, "", report
         geometry_nodes.apply_remi_modifier(
             obj=result,
             voxel_size=settings.voxel_size,
@@ -71,6 +77,9 @@ def create_candidate(
         )
         if apply_result:
             apply_modifiers(result)
+    except (RuntimeError, ValueError, MemoryError) as exc:
+        remove_mesh_object(result)
+        return None, str(exc) or "Insufficient memory for remeshing", {}
     except Exception:
         remove_mesh_object(result)
         raise

@@ -131,7 +131,6 @@ def _draw_gallery(layout, context, settings):
             activate.image_path = str(selected.path)
             if mesh is not None:
                 row.operator("remi.select_workspace", text="", icon="MOD_DECIM").workspace = "OPTIMIZE"
-                row.operator("remi.select_workspace", text="", icon="TEXTURE").workspace = "TEXTURE"
         else:
             mesh = None
             row = box.row()

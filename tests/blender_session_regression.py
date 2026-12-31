@@ -20,7 +20,6 @@ if str(ADDON_PARENT) not in sys.path:
 import remi
 from remi.features.bake import engine as baking
 from remi.features.repair.operators import _commit_surface_ring_patch
-from remi.integrations import meshlab
 from remi.workflow import session
 from remi.features.retopology import autoremesher_service
 from remi.blender import mesh_exchange
@@ -454,7 +453,7 @@ def test_queued_work_is_visible_before_execution():
     session.runtime.queue(bpy.context, "BAKE_DIFFUSE")
     assert state.busy
     assert "Bake Albedo" in state.status
-    assert "Cycles" in state.status
+    assert "Remi Bake" in state.status
     assert session.runtime.pop_command() == "BAKE_DIFFUSE"
     state.busy = False
     session.runtime.cancel(bpy.context)
@@ -631,7 +630,6 @@ def test_transactional_bake_uses_source_checkpoint():
     settings.bake_texture_size = 256
     settings.bake_auto_unwrap = False
     settings.bake_recalc_normals = True
-    settings.bake_half_scale = False
     settings.bake_cage_extrusion = 0.05
     settings.bake_max_ray_distance = 0.1
 
@@ -670,7 +668,7 @@ def test_transactional_bake_uses_source_checkpoint():
     print("PASS transactional Bake uses the source checkpoint and cleans history data")
 
 
-def test_transactional_ao_excludes_locked_mesh_and_restores_visibility():
+def test_transactional_ao_excludes_locked_mesh_without_visibility_changes():
     """A closed locked mesh must not occlude the source during candidate AO."""
     import numpy as np
     from unittest.mock import patch
@@ -682,7 +680,6 @@ def test_transactional_ao_excludes_locked_mesh_and_restores_visibility():
     settings = bpy.context.scene.remi_settings
     settings.bake_texture_size = 256
     settings.bake_auto_unwrap = True
-    settings.bake_half_scale = False
     settings.bake_auto_cage = True
     settings.bake_recalc_normals = False
     session.runtime.begin(bpy.context, source)
@@ -697,11 +694,11 @@ def test_transactional_ao_excludes_locked_mesh_and_restores_visibility():
     image = current.data.materials[0].node_tree.nodes["bake_ao"].image
     pixels = np.array(image.pixels[:]).reshape(-1, 4)
     assert np.mean(pixels[:, :3]) > .5, "Locked current mesh blacked out source AO"
-    # Failure must restore both initially visible and initially hidden objects.
+    # Baking must leave the locked mesh untouched even while a job runs.
     for hidden in (False, True):
         current.hide_render = hidden
         def fail_bake(*args, **kwargs):
-            assert current.hide_render
+            assert current.hide_render is hidden
             raise RuntimeError("controlled bake failure")
         with patch.object(baking, "bake_textures", side_effect=fail_bake):
             try:
@@ -712,30 +709,18 @@ def test_transactional_ao_excludes_locked_mesh_and_restores_visibility():
         assert current.hide_render is hidden
     current.hide_render = False
     session.runtime.cancel(bpy.context)
-    print("PASS session AO excludes locked mesh and restores visibility on failure")
+    print("PASS session AO excludes locked mesh without touching render visibility")
 
 
-def test_bake_half_scale_ignores_the_targets_own_scale():
-    """Half-scale bake must shrink source and target by the same factor.
-
-    ``_prepare_world_space_object`` normalises the source to unit scale while
-    the target keeps whatever scale it arrived with.  The half-scale step used
-    to force both objects to a literal 0.5; when the target's scale was already
-    0.5 that left a half-sized source next to a full-sized target, so the bake
-    rays no longer matched the original surface and the normal map came back
-    blank, inverted, or scrambled.
-
-    Half-scale is only a numerical proxy: turning it on must not change the
-    baked result.  This bakes the same pair with the option off and on and
-    requires the two maps to agree.
-    """
+def test_bake_respects_unapplied_scale():
+    """The same world-space surface should bake identically before and after applying scale."""
     import math
 
     _clean_scene()
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=1.0)
     target = bpy.context.active_object
-    target.name = "HalfScaleTarget"
-    target.data.name = "HalfScaleTargetMesh"
+    target.name = "ScaledTarget"
+    target.data.name = "ScaledTargetMesh"
     # Object scale 0.5 with vertex data scaled x2 => world radius 1, but a
     # non-unit object scale (the situation that broke the literal 0.5).
     target.scale = (0.5, 0.5, 0.5)
@@ -746,8 +731,8 @@ def test_bake_half_scale_ignores_the_targets_own_scale():
     # to capture and a misaligned ray pattern is visible in the result.
     source = target.copy()
     source.data = target.data.copy()
-    source.name = "HalfScaleSource"
-    source.data.name = "HalfScaleSourceMesh"
+    source.name = "ScaledSource"
+    source.data.name = "ScaledSourceMesh"
     bpy.context.collection.objects.link(source)
     source.scale = (1.0, 1.0, 1.0)
     for vertex in source.data.vertices:
@@ -766,11 +751,9 @@ def test_bake_half_scale_ignores_the_targets_own_scale():
     bpy.ops.uv.smart_project(angle_limit=1.15192, island_margin=0.02)
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    settings = bpy.context.scene.remi_settings
     size = 256
 
-    def bake(half_scale, name):
-        settings.bake_half_scale = half_scale
+    def bake(name):
         result = baking.bake_textures(
             source,
             target,
@@ -780,7 +763,6 @@ def test_bake_half_scale_ignores_the_targets_own_scale():
             cage_extrusion=0.25,
             max_ray_distance=0.0,
             passes=("normal",),
-            consume_sources=False,
             reuse_outputs=False,
         )
         assert result["success"], result
@@ -791,24 +773,13 @@ def test_bake_half_scale_ignores_the_targets_own_scale():
         bpy.data.images.remove(image)
         return buffer
 
-    half_off = bake(False, "HalfScaleBakeOff")
-    half_on = bake(True, "HalfScaleBakeOn")
-
-    # Alpha (every 4th value) can legitimately differ at island edges, so the
-    # comparison stays on the RGB channels of texels both bakes wrote.
-    texel_diffs = []
-    for index in range(0, size * size * 4, 4):
-        if half_off[index + 3] > 0.5 and half_on[index + 3] > 0.5:
-            texel_diffs.append(
-                sum(abs(half_off[index + c] - half_on[index + c]) for c in range(3)) / 3.0
-            )
-    assert texel_diffs, "both bakes produced no overlapping texels"
-    mean_difference = sum(texel_diffs) / len(texel_diffs)
-    assert mean_difference < 0.02, (
-        "half-scale changed the baked normals "
-        f"(mean RGB difference={mean_difference:.4f}); it must be a no-op proxy"
-    )
-    print("PASS half-scale bake follows the target's own scale")
+    original = bake("UnappliedScale")
+    assert tuple(target.scale) == (0.5, 0.5, 0.5)
+    assert max(original[::4]) - min(original[::4]) > 0.1
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    applied = bake("AppliedScale")
+    assert max(abs(a - b) for a, b in zip(original, applied)) < 0.005
+    print("PASS world-space bake respects unapplied scale")
 
 
 def test_bake_auto_cage_sizes_the_search_to_the_gap():
@@ -852,14 +823,6 @@ def test_bake_auto_cage_sizes_the_search_to_the_gap():
     bpy.ops.uv.smart_project(angle_limit=1.15192, island_margin=0.02)
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    cage, ray = baking._derive_bake_distances(target, [source])
-    assert cage > gap, f"derived cage {cage:.4f} must clear the {gap} gap"
-    assert ray >= baking._world_bbox_diagonal(target), (
-        "derived ray distance must be able to cross the model"
-    )
-
-    settings = bpy.context.scene.remi_settings
-    settings.bake_half_scale = True
     size = 192
 
     def structure(auto, name):
@@ -874,10 +837,15 @@ def test_bake_auto_cage_sizes_the_search_to_the_gap():
             max_ray_distance=0.1,
             auto_cage=auto,
             passes=("normal",),
-            consume_sources=False,
             reuse_outputs=False,
         )
         assert result["success"], result
+        report = result["report"]
+        assert report["backend"] == "remi-bake" and report["auto_cage"] == auto
+        if auto:
+            assert report["extrusion"] > gap and report["hits"] > 0, report
+        else:
+            assert report["hits"] == 0, report
         image = bpy.data.images.get(name + "_normal")
         buffer = [0.0] * (size * size * 4)
         image.pixels.foreach_get(buffer)
@@ -901,9 +869,6 @@ def test_bake_auto_cage_sizes_the_search_to_the_gap():
 
 
 def test_transactional_decimation_when_available():
-    if not meshlab.ensure_pymeshlab():
-        print("SKIP source Decimate: bundled wheel is exercised after extension installation")
-        return
     _clean_scene()
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=1.0)
     source = bpy.context.active_object
@@ -924,7 +889,7 @@ def test_transactional_decimation_when_available():
     assert len(bpy.context.scene.objects) == 1
     assert len(session.runtime.object(bpy.context).data.polygons) == original_faces
     session.runtime.cancel(bpy.context)
-    print("PASS transactional MeshLab decimation keeps one scene object")
+    print("PASS transactional adaptive decimation keeps one scene object")
 
 
 def test_autoremesher_candidate_commits_in_place():
@@ -993,8 +958,8 @@ try:
     test_manual_hole_repair_is_a_session_step()
     test_repair_ui_keeps_manual_and_advanced_controls()
     test_transactional_bake_uses_source_checkpoint()
-    test_transactional_ao_excludes_locked_mesh_and_restores_visibility()
-    test_bake_half_scale_ignores_the_targets_own_scale()
+    test_transactional_ao_excludes_locked_mesh_without_visibility_changes()
+    test_bake_respects_unapplied_scale()
     test_bake_auto_cage_sizes_the_search_to_the_gap()
     test_transactional_decimation_when_available()
     test_autoremesher_candidate_commits_in_place()

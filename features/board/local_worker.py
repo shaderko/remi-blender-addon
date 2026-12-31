@@ -207,85 +207,65 @@ def run(request, directory):
     registered = False
     try:
         if operation in {"FLOW", "MESH_BAKE"}:
-            if operation == "FLOW":
+            if operation == "FLOW" and request["flow"]["settings"].get("hole_repair_method") == "ALPHA_WRAP":
                 prepare_dependencies(request)
             addon.register()
             registered = True
-        obj = import_asset(source, addon)
+        obj = import_asset(source, addon) if operation != "MESH_BAKE" else None
         if operation == "TEXTURE":
-            from importlib import import_module
-            projection = import_module(addon.__name__ + ".blender.splat_projection")
-            if not obj.data.uv_layers:
-                status("Creating texture UVs", 0.18)
-                uv = import_module(addon.__name__ + ".features.uv.engine").ensure_remi_uv(
-                    obj, profile_id="NORMAL_BAKE", texture_size=2048, margin_px=4,
-                    replace_existing=True)
-                if not uv.success:
-                    raise RuntimeError(uv.error or "Could not create texture UVs")
-            status("Projecting Gaussian appearance", 0.25)
-            temporary = directory / "texture_mesh.npz"
-            projection.export_mesh_archive(bpy.context, obj, temporary)
-            request_options = request["texture"]
-            from importlib import import_module
-            ProjectionJob = import_module(addon.__name__ + ".integrations.splat_project.client").ProjectionJob
-            job = ProjectionJob.start(
-                python=request["python"], archive=request["gaussian_source"],
-                mesh=temporary, output=directory, texture_size=int(request_options["texture_size"]),
-                samples=16, normal_smoothing=int(request_options["normal_smoothing"]),
-                fill_holes=True, fill_background=True, margin_px=8, method="OCTREE",
-                match_distance=float(request_options["match_distance"]),
-                layer_width=float(request_options["layer_width"]),
-                local_normal_mode="AUTO", smooth_rays=True, source="Remi board texture")
-            try:
-                while job.poll() is None:
-                    state = job.status()
-                    status(str(state.get("phase", "Projecting Gaussian appearance")), 0.3)
-                    if (directory / "cancel.request").exists():
-                        job.cancel()
-                        raise InterruptedError("Board job cancelled")
-                    time.sleep(0.1)
-                paths = job.result()
-            finally:
-                if job.poll() is None:
-                    job.cancel()
-            projection.import_projection_result(obj, paths, source_label_value="Remi board texture",
-                                                pack_images=True, normal_mode="PROJECTED")
+            texture = importlib.import_module(addon.__name__ + ".features.board.gaussian_texture")
+            report = texture.apply(bpy.context, obj, request, directory, status)
+            write_json(directory / "report.json", report)
             artifact = directory / "textured.glb"
             status("Saving textured GLB", 0.9)
-            bpy.ops.export_scene.gltf(filepath=str(artifact), export_format="GLB",
-                                      use_selection=True, export_image_format="AUTO")
+            exported = bpy.ops.export_scene.gltf(filepath=str(artifact), export_format="GLB",
+                                                  use_selection=True, export_image_format="AUTO")
+            if "FINISHED" not in exported or not artifact.is_file():
+                raise RuntimeError("Could not export the textured mesh")
         elif operation == "MESH_BAKE":
             from importlib import import_module
             bpy.ops.object.select_all(action="SELECT")
             bpy.ops.object.delete(use_global=False)
             status("Importing bake source", 0.06)
             bake_source = import_bake_mesh(Path(request["bake_source"]), addon)
-            status("Importing bake target", 0.12)
-            obj = import_bake_mesh(source, addon)
+            status("Preparing bake target", 0.12)
+            if source.samefile(request["bake_source"]):
+                # Share source materials, but unwrap a private target mesh.
+                obj = bake_source.copy()
+                obj.data = bake_source.data.copy()
+                bpy.context.collection.objects.link(obj)
+                bpy.context.view_layer.update()
+            else:
+                obj = import_bake_mesh(source, addon)
             status("Baking albedo, roughness, normal and AO", 0.25)
             engine = import_module(addon.__name__ + ".features.bake.engine")
             settings = bpy.context.scene.remi_settings
+            uv = request.get("texture", {})
             passes = ("diffuse", "roughness", "normal", "ao")
+            if uv.get("include_metallic"):
+                passes += ("metallic",)
             result = engine.bake_textures(
                 [bake_source], obj,
                 texture_size=int(request.get("texture_size", settings.bake_texture_size)),
                 final_name="RemiMeshBake",
-                uv_method=settings.bake_uv_method,
-                uv_island_margin=settings.bake_uv_island_margin,
-                uv_profile=settings.bake_uv_profile,
-                uv_margin_px=settings.bake_uv_margin_px,
-                uv_preserve_seams=settings.bake_uv_preserve_seams,
+                uv_profile=uv.get("uv_profile", settings.bake_uv_profile),
+                uv_margin_px=uv.get("uv_margin_px", settings.bake_uv_margin_px),
+                uv_preserve_seams=uv.get("uv_preserve_seams", settings.bake_uv_preserve_seams),
                 auto_unwrap=settings.bake_auto_unwrap,
                 recalc_normals=settings.bake_recalc_normals,
                 cage_extrusion=settings.bake_cage_extrusion,
                 max_ray_distance=settings.bake_max_ray_distance,
                 auto_cage=settings.bake_auto_cage,
+                ao_samples=int(uv.get("ao_samples", settings.bake_ao_samples)),
                 passes=passes,
-                consume_sources=True,
                 reuse_outputs=False,
+                progress=lambda phase, fraction: status(phase, 0.25 + 0.48 * fraction),
             )
             if not result.get("success"):
                 raise RuntimeError(result.get("error", "Mesh bake failed"))
+            # Only the target belongs in the editable asset and thumbnail.
+            import_module(addon.__name__ + ".blender.mesh_objects").remove_mesh_object(bake_source)
+            write_json(directory / "report.json", dict(result["report"], schema=1))
             images = {}
             expected_images = {f"bake_{channel}" for channel in passes}
             for material in set(obj.data.materials):
@@ -311,7 +291,7 @@ def run(request, directory):
                     material.node_tree.links.new(ao.outputs["Color"], output.inputs["Occlusion"])
             if set(images) != expected_images:
                 missing = ", ".join(sorted(expected_images-set(images)))
-                raise RuntimeError(f"Mesh bake did not produce all four textures; missing: {missing}")
+                raise RuntimeError(f"Missing baked textures: {missing}")
             status("Saving baked textures", 0.75)
             texture_dir = directory / "textures"
             texture_dir.mkdir()
@@ -326,8 +306,10 @@ def run(request, directory):
             obj.select_set(True)
             bpy.context.view_layer.objects.active = obj
             artifact = directory / "textured.glb"
-            bpy.ops.export_scene.gltf(filepath=str(artifact), export_format="GLB",
-                                      use_selection=True, export_image_format="AUTO")
+            exported = bpy.ops.export_scene.gltf(filepath=str(artifact), export_format="GLB",
+                                                 use_selection=True, export_image_format="AUTO")
+            if "FINISHED" not in exported or not artifact.is_file():
+                raise RuntimeError("Could not export the baked mesh")
         elif operation == "FLOW":
             from importlib import import_module
             flow_module = import_module(addon.__name__ + ".app.flow")

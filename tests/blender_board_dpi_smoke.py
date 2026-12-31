@@ -74,8 +74,13 @@ def advance():
             logical = logical_pointer(region.x+px,region.y+py,region,factor)
             assert abs(logical[0]-(x+w/2)) < .001
             (OUTPUT / "pointer.json").write_text(json.dumps({"scale":factor,"bar":board.bar_rect,"point":[px,py],"region":[region.x,region.y,region.width,region.height]}))
+            board.pan = [0.0, 0.0]
+            mouse("MOUSEMOVE", "NOTHING", 200, 200)
+            mouse("TRACKPADPAN", "NOTHING", 224, 184)
             click(px,py,"RIGHTMOUSE")
         elif step == 3:
+            dx, dy = canvas.BOARD.pan
+            assert abs(dx*ui_scale()-24) < .001 and abs(dy*ui_scale()+16) < .001
             host = settings_window.active_window
             assert host is not None and host.section == "image"
             assert len([a for _,a in host.actions if a[0] == "section"]) == 7

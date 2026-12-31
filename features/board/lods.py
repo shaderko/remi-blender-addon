@@ -84,7 +84,7 @@ def create(context, identifiers):
 class REMI_BOARD_OT_create_lods(Operator):
     bl_idname = "remi_board.create_lods"
     bl_label = "Create LODs in Blender"
-    bl_description = "Create scene LOD meshes sharing all original materials and texture maps; no baking or export"
+    bl_description = "Use Remi adaptive reduction with the original materials and texture maps"
     bl_options = {"REGISTER", "UNDO"}
     asset_id: StringProperty()
 

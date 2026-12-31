@@ -35,7 +35,9 @@ class CloudProcess:
         self.latest = {}
         self.workspace_latest = {}
         self.workspace_updated = 0
-        self.completed_request = None
+        self.workspace_stamp = None
+        self.delta_cache = {}
+        self.recovery_requests = {}
         self.paused = False
         self.workspace_cache = None
         self.credential_root = None
@@ -56,6 +58,7 @@ class CloudProcess:
         self.following=False
         self.latest={}
         self.workspace_latest={};self.workspace_updated=0
+        self.workspace_stamp=None;self.delta_cache.clear()
         if self.directory: shutil.rmtree(self.directory,ignore_errors=True)
         self.directory = Path(tempfile.mkdtemp(prefix="remi-cloud-"))
         os.chmod(self.directory,0o700)
@@ -94,6 +97,7 @@ class CloudProcess:
         if self.process is None or self.process.poll() is not None:
             self.pending = False
             self.following = False
+            self.latest = {}
             return {"state":"signed_out","message":"Stopped waiting locally. Cloud work may continue; resume the saved request." if self.paused else "Sign in to Remi Cloud."}
         try:
             path = self.directory/"status.json"
@@ -109,9 +113,31 @@ class CloudProcess:
         self.latest = value
         if value.get("state") in ("job_ready","job_failed","error"):
             self.following = False
-        if value.get("state") in ("job_ready","job_failed"):
-            self.completed_request=value.get("request_path")
+        if value.get("signed_in") and value.get("request_path"):
+            scope = (value["base_url"], value["user_id"], value["project_id"])
+            if value.get("state") in ("job_ready", "job_failed"):
+                self.recovery_requests.pop(scope, None)
+            else:
+                self.recovery_requests[scope] = value["request_path"]
         return {**value,"message":"Stopped waiting locally. Cloud work may continue; resume the saved request."} if self.paused else value
+
+    def generation_status(self, base_url, project_id, value=None):
+        """Show only the selected account's request, including after reconnect."""
+        if value is None:
+            value = self.latest
+        if not value.get("signed_in") or value.get("base_url") != base_url or project_id == "LOCAL":
+            return {}
+        scope = (base_url, value.get("user_id"), project_id)
+        if value.get("project_id") == project_id and value.get("request_path"):
+            return value
+        path = self.recovery_requests.get(scope)
+        return {"request_path":path} if path else {}
+
+    def recovery_path(self, base_url, project_id):
+        value = self.generation_status(base_url, project_id)
+        if value.get("state") not in ("job_ready", "job_failed"):
+            return value.get("request_path")
+        return None
 
     def restore_once(self, base_url=DEFAULT_API):
         base_url = api_url(base_url)
@@ -126,21 +152,29 @@ class CloudProcess:
         if self.directory is None:return {}
         try:
             path=self.directory/"workspace.json"
-            if path.stat().st_size>8*1024*1024:return {}
+            stat=path.stat()
+            if stat.st_size>8*1024*1024:return {}
+            stamp=(stat.st_ino,stat.st_mtime_ns)
+            if self.workspace_stamp==stamp:
+                return {**self.workspace_latest,"stale":time.time()-self.workspace_updated>60}
             value=json.loads(path.read_text(encoding="utf-8"))
             if isinstance(value,dict):
-                self.workspace_updated=path.stat().st_mtime
+                self.workspace_stamp=stamp
+                self.workspace_updated=stat.st_mtime
                 value['stale']=time.time()-self.workspace_updated>60
                 self.workspace_latest=value
             return value if isinstance(value,dict) else {}
         except (OSError,ValueError):
             return {**self.workspace_latest,'stale':time.time()-self.workspace_updated>60} if self.workspace_latest else {}
 
-    def workspace_command(self,action,base_url=DEFAULT_API,**payload):
+    def workspace_command(self,action,base_url=DEFAULT_API,*,expected_user_id=None,**payload):
         profile=self.status()
         if not self.workspace_cache or profile.get("signed_in") is not True or not profile.get("user_id"):
             raise RuntimeError("Sign in to Remi Cloud before sharing board edits.")
         base_url=api_url(base_url)
+        if (expected_user_id is not None and profile["user_id"]!=expected_user_id
+                or profile.get("base_url",base_url)!=base_url):
+            raise RuntimeError("The Cloud account changed. Reopen the original project to continue.")
         key=hashlib.sha256((base_url+"\n"+profile["user_id"]).encode()).hexdigest()
         root=Path(self.workspace_cache)/key/"outbox";root.mkdir(parents=True,exist_ok=True)
         command_id=f"{time.time_ns():020d}-{uuid.uuid4().hex}"
@@ -156,14 +190,20 @@ class CloudProcess:
         except OSError:return False
         return True
 
-    def workspace_moves(self):
-        """Committed and ephemeral card deltas coalesced by the worker."""
+    def workspace_moves(self, name="moves"):
+        """Parse only changed IPC files. Live frames and commits advance independently."""
         if self.directory is None:return {}
+        path=self.directory/(name+".json")
         try:
-            path=self.directory/"moves.json"
-            if path.stat().st_size>1024*1024:return {}
+            stat=path.stat()
+            if stat.st_size>2*1024*1024:return {}
+            stamp=(path,stat.st_ino,stat.st_mtime_ns)
+            cached=self.delta_cache.get(name)
+            if cached and cached[0]==stamp:return cached[1]
             value=json.loads(path.read_text(encoding="utf-8"))
-            return value if isinstance(value,dict) else {}
+            if not isinstance(value,dict):return {}
+            self.delta_cache[name]=(stamp,value)
+            return value
         except (OSError,ValueError):return {}
 
     def stop(self):
@@ -182,7 +222,6 @@ class CloudProcess:
         self.pending = False
         self.following = False
         self.latest = {}
-        self.completed_request = None
         self.paused = False
         self.restore_attempted.clear()
         if process is not None or directory is not None:

@@ -10,11 +10,7 @@ from bpy.types import Operator
 
 from ...integrations.remi_cloud.client import runtime
 from ...integrations.remi_cloud.protocol import CloudError
-
-
-def available(context):
-    state=context.window_manager.remi_cloud
-    return state.signed_in and runtime.status().get("signed_in") is True and not runtime.pending and not runtime.following
+from .generation import available
 
 
 class Remi_OT_CloudGenerate(Operator):
@@ -26,7 +22,7 @@ class Remi_OT_CloudGenerate(Operator):
     def poll(cls,context):
         state=getattr(context.window_manager,"remi_cloud",None)
         return bool(state and available(context) and state.generation_enabled and state.max_cost_eur.strip()
-                    and (not state.request_path or state.request_path==runtime.completed_request))
+                    and not runtime.recovery_path(state.base_url, state.project))
 
     def execute(self,context):
         state=context.window_manager.remi_cloud
@@ -39,7 +35,7 @@ class Remi_OT_CloudGenerate(Operator):
                 prompt=state.prompt if operation=="generate_image" else None,
                 image=bpy.path.abspath(state.image) if operation=="generate" else None,
                 output=bpy.path.abspath(state.output),options=options,max_cost_eur=state.max_cost_eur,
-                project_id=runtime.workspace_status().get("project_id") if runtime.workspace_status().get("project_id")!="default" else None)
+                project_id=None if state.project=="default" else state.project, user_id=runtime.status().get("user_id"))
             state.output_path=""
             state.result_operation=""
             runtime.following=True
@@ -56,13 +52,16 @@ class Remi_OT_CloudResume(Operator):
     @classmethod
     def poll(cls,context):
         state=getattr(context.window_manager,"remi_cloud",None)
-        return bool(state and available(context) and state.request_path)
+        return bool(state and available(context, resume=True) and runtime.recovery_path(state.base_url, state.project))
 
     def execute(self,context):
         state=context.window_manager.remi_cloud
         try:
-            runtime.command("resume",state.base_url,request_path=bpy.path.abspath(state.request_path),
-                project_id=runtime.workspace_status().get("project_id") if runtime.workspace_status().get("project_id")!="default" else None)
+            path=runtime.recovery_path(state.base_url, state.project)
+            if not path:
+                raise CloudError("Choose the original Cloud account and project to resume.")
+            runtime.command("resume",state.base_url,request_path=path,
+                project_id=None if state.project=="default" else state.project, user_id=runtime.status().get("user_id"))
             state.output_path="";state.result_operation=""
             runtime.following=True
         except (CloudError,RuntimeError,OSError) as error:
@@ -102,7 +101,7 @@ class Remi_OT_CloudImport(Operator):
         try:
             # Use the worker-owned path and fixed filename, not a remote filename
             # or an editable scene property. Offline import after restart is manual.
-            current=runtime.status()
+            current=runtime.generation_status(state.base_url, state.project, runtime.status())
             if current.get("state")!="job_ready" or current.get("output_path")!=state.output_path:
                 raise CloudError("Resume the saved request to verify its result before importing.")
             directory=Path(state.request_path).resolve().parent

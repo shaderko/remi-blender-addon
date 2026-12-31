@@ -14,19 +14,11 @@ external Python, then imports validated native splats through
 history. Splat sources are tagged and rejected by session entry points until a
 real surface-reconstruction step exists. See [image_generation.md](image_generation.md).
 
-Texture projection (`features/texture`) is a separate appearance lifecycle,
-also outside the mesh-session registry. It resolves the splat linked to the
-active mesh (or an explicit source), renders the splat from the current
-viewport camera, exports a per-corner mesh exchange, and launches
-`integrations/splat_project/worker.py` in external Python with the viewport
-lasso polygon. The worker rasterizes the mesh UVs, depth-tests against the
-camera, multiplies the layer alpha by the rasterized lasso mask, and returns an
-RGBA view layer. The older 3D mode samples the Gaussian field at every texel and
-returns albedo, tangent-space normal, and confidence images. The Blender
-adapter owns layer images, the base-colour layer material, and the optional
-projected normal material. It does not lock the mesh or write session history;
-geometry changes invalidate the projection and it must be re-run. See
-[texture_projection.md](texture_projection.md).
+Board texture jobs snapshot their sources and settings. The isolated Blender
+worker reads the target, validates or creates UVs, then passes evaluated
+triangle corners and Gaussian arrays to the bundled Rust extension. It writes
+maps, a textured GLB and an editable native asset in the job directory.
+See [Gaussian texturing](texture_projection.md).
 
 `app/application.py` is the composition root. Add-on registration creates one
 `RemiApplication` containing:
@@ -123,15 +115,18 @@ the geometry service itself still executes inside a normal session transaction.
 - `features/<name>/operators.py`: standalone Blender operator adapters.
 - `features/<name>/service.py`: candidate construction for session actions.
 - `features/remesh/geometry_nodes.py`: the reusable SDF node group and modifier
-  mechanism used by Remesh and volume-guided Repair.
-- `features/bake/engine.py`: Blender image, material, source-preparation, and
-  bake execution mechanics behind the Bake service.
-- `features/uv/engine`: UV profiles, mesh analysis, charting, packing, native
-  xatlas integration, validation, and Blender orchestration.
-- `features/texture`: the separate Texture workspace, its modal projector
-  client, and projected-material import. It is not a session mesh stage.
-- `integrations/splat_project`: the external UV-space Gaussian projector and
-  its scrubbed mesh/splat exchange protocol.
+  mechanism used by the optional Blender SDF path and volume-guided Repair.
+- `features/bake/engine.py` prepares UVs and assigns Blender images and materials.
+  `features/bake/native_bridge.py` exchanges evaluated mesh and material data with
+  [remi-bake](https://github.com/shaderko/remi-bake) via `integrations/bake`.
+  The Board worker and session each own their temporary source objects.
+- `features/uv/engine` passes Blender triangle, polygon, material and seam
+  buffers to [remi-uv](https://github.com/shaderko/remi-uv) and applies
+  verified UVs by loop. The C++ library owns grouping, flattening, packing
+  and validation. No Blender UV operators run in the add-on.
+- `features/texture` stores Board texture defaults on the owning scene.
+- `features/board/gaussian_texture.py` coordinates UVs, map import and output.
+- `integrations/splat_texture` adapts Remi archives to the Rust baker.
 - `features/retopology/instant_meshes`: interactive viewport workspace and its
   bundled native field solver.
 - `features/edit_tools`: edit-mode bridge and double-shell tools outside the
@@ -154,8 +149,10 @@ the geometry service itself still executes inside a normal session transaction.
 - `app/application.py` and `app/registration.py`: explicit dependency
   composition and Blender lifecycle order.
 - `blender`: reusable object lifecycle and OBJ/PLY/GLB adapters.
-- `integrations`: the bundled PyMeshLab client and optional AutoRemesher client;
-  the MeshLab subprocess worker lives with its client rather than at add-on root.
+- `integrations/remesh` loads the pinned [remi-remesh](https://github.com/shaderko/remi-remesh)
+  module for Remi Voxel, Adaptive Decimation and scene and Board LODs.
+  `features/remesh/native_bridge.py` exchanges evaluated mesh arrays with Blender.
+  PyMeshLab remains available for Alpha Wrap repair.
 - repository root: Blender entrypoint, extension manifest, and project metadata
   only; internal Python import paths are not preserved through forwarding files.
 

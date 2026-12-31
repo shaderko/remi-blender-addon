@@ -123,6 +123,10 @@ class PackagingTests(unittest.TestCase):
                     native = root / directory / "_native"
                     native.mkdir(parents=True)
                     (native / (module + suffix)).write_bytes(b"test target binary")
+                    if directory in release.PINNED_MODULES:
+                        (native / "revision.txt").write_text(release.PINNED_MODULES[directory][0])
+                    if directory == release.TEXTURE_DIR:
+                        (native / "foreign.dylib").write_bytes(b"foreign")
                     (native / "foreign.so").write_bytes(b"foreign")
                     (native / "foreign.pyd").write_bytes(b"foreign")
                     (root / directory / "native").mkdir()
@@ -150,6 +154,12 @@ class PackagingTests(unittest.TestCase):
                         )
                     selected = splat_mesh_client.executable_path(target)
                     release.stage_extension(stage, target, wheel)
+                    for directory, (revision, command) in release.PINNED_MODULES.items():
+                        pin = root / directory / "_native" / "revision.txt"
+                        pin.write_text("stale")
+                        with self.assertRaisesRegex(RuntimeError, f"Missing pinned {command}"):
+                            release.stage_extension(Path(temporary) / f"wrong-{command}", target, wheel)
+                        pin.write_text(revision)
                     selected.with_name("revision.txt").write_text("wrong revision\n", encoding="utf-8")
                     with self.assertRaisesRegex(RuntimeError, "Missing pinned Rust mesher"):
                         release.stage_extension(Path(temporary) / "wrong-revision", target, wheel)
@@ -164,7 +174,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(data["platforms"], [target])
                 self.assertEqual(data["wheels"], ["./wheels/" + wheel.name])
                 self.assertEqual(list((stage / "wheels").glob("*.whl")), [stage / "wheels" / wheel.name])
-                self.assertEqual(len(list(stage.rglob("*" + suffix))), 2)
+                self.assertEqual(len(list(stage.rglob("*" + suffix))), len(release.NATIVE_MODULES))
                 self.assertFalse(list(stage.rglob("foreign.*")))
                 self.assertFalse(list(stage.rglob("build-cache")))
                 self.assertFalse((stage / "models").exists())

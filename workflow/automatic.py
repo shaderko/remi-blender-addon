@@ -70,7 +70,7 @@ class AutomaticFlow:
             # Saved plans are immutable for the duration of the run, even if a
             # different Blender panel edits a scene setting between timer ticks.
             apply_settings(context.scene.remi_settings, self.settings)
-            self.session.execute_action(context, registered)
+            self.session.execute_action(context, registered, weld_input=self.index == 0)
             self.index += 1
             state.flow_completed = self.index
             state.busy = True

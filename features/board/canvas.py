@@ -34,7 +34,7 @@ from ..images.gallery import gallery
 from .assets import Asset, Catalog, OBJECT_ASSET_KEY, OBJECT_REVISION_KEY, SCENE_ASSETS_KEY
 from .jobs import Runner, generation_options
 from .splat_preview import NativePreview, NativeMeshPreview, Preview
-from . import texture_effects, toolbar, organizing
+from . import motion, texture_effects, toolbar, organizing, scene_drop
 from .organization import Organization, group_bounds, organizer, place_in_view
 from .ui_metrics import logical_pointer, logical_size, ui_scale
 
@@ -78,11 +78,16 @@ BOARD = None
 _native_drop_override = None
 
 
+def board_ready(context, operator=None, *, fast=False):
+    """Reject delayed dialogs from an earlier catalog, even after switching back."""
+    from ..cloud.board_sync import can_edit
+    return (can_edit(context, BOARD, fast=fast)
+            and getattr(operator, "_source_catalog", BOARD.catalog) is BOARD.catalog)
+
+
 def gallery_entries(context):
     if context.scene.get("remi_cloud_board_scope"):
-        from ..cloud.board_sync import current,scope
-        value=current(context)
-        if value and context.scene.get("remi_cloud_board_scope")==scope(value):return []
+        return []
     try:
         settings = context.scene.remi_image
         state = context.window_manager.remi_image
@@ -119,17 +124,36 @@ def image_shader():
         interface.smooth("VEC2", "uv")
         info = gpu.types.GPUShaderCreateInfo()
         info.vertex_in(0, "VEC2", "pos")
-        info.vertex_in(1, "VEC2", "texCoord")
+        info.push_constant("VEC4", "rect")
         info.vertex_out(interface)
         info.push_constant("MAT4", "matrix")
-        info.push_constant("FLOAT", "premultiplied")
+        info.push_constant("VEC4", "display")
         info.sampler(0, "FLOAT_2D", "image")
         info.fragment_out(0, "VEC4", "fragColor")
-        info.vertex_source("void main() { gl_Position=matrix*vec4(pos,0.0,1.0); uv=texCoord; }")
+        info.vertex_source("void main() { gl_Position=matrix*vec4(rect.xy+pos*rect.zw,0.0,1.0); uv=pos; }")
         info.fragment_source("""
 void main() {
     vec4 color = texture(image, uv);
-    if (premultiplied > 0.5 && color.a > 0.00001) { color.rgb /= color.a; }
+    if (display.x > 0.5 && color.a > 0.00001) { color.rgb /= color.a; }
+    float entrance = display.y;
+    if (entrance < 1.0) {
+        vec2 cells = vec2(display.w);
+        vec2 cell = floor(uv*cells);
+        vec2 center = (cell+.5)/cells;
+        float grain = fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453);
+        if (display.z > .5) {
+            // Generated previews build upwards in expanding four-pixel tiles.
+            float size = smoothstep(0.0,.6,entrance-.15*grain-.24*center.y);
+            vec2 d = abs(fract(uv*cells)-.5);
+            // Same scene-linear surface as the last frame of the pixel wave.
+            if (max(d.x,d.y)*2.0 >= size) color = vec4(.011612,.011612,.013702,1.0);
+        } else {
+            // Imports and restored cards spread out from the center.
+            float dist = 1.31*length(center-.5);
+            float age = entrance-.59*dist-.30*grain*smoothstep(0.0,.23,dist);
+            color.a *= smoothstep(0.0,.15,age);
+        }
+    }
     fragColor = color;
 }
 """)
@@ -173,22 +197,20 @@ def draw_rects(rects, colour):
     batch.draw(shader)
 
 
-def draw_image(texture, x, y, w, h, premultiplied=False):
+@lru_cache(maxsize=1)
+def _image_quad():
+    return batch_for_shader(image_shader(), "TRI_STRIP", {"pos": [(0, 0), (1, 0), (0, 1), (1, 1)]})
+
+
+def draw_image(texture, x, y, w, h, premultiplied=False, *, entrance=1.0, generated=False):
     gpu.state.blend_set("ALPHA")
     shader = image_shader()
     shader.bind()
     shader.uniform_sampler("image", texture)
     shader.uniform_float("matrix", gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
-    shader.uniform_float("premultiplied", float(premultiplied))
-    batch = batch_for_shader(
-        shader,
-        "TRI_FAN",
-        {
-            "pos": [(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
-            "texCoord": [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
-        },
-    )
-    batch.draw(shader)
+    shader.uniform_float("rect", (x, y, w, h))
+    shader.uniform_float("display", (float(premultiplied), entrance, float(generated), 56))
+    _image_quad().draw(shader)
 
 
 _DRAW_SCALE = 1.0
@@ -302,15 +324,15 @@ def caret_line(lines, caret):
     return last, caret - start
 
 
-def caret_from_point(lines, text, x, y, size, text_x, text_top):
-    line_index = int(max(0.0, (text_top - y) // LINE_H))
-    line_index = min(line_index, len(lines) - 1)
-    start, end = lines[line_index]
+def caret_from_point(board, x, y):
+    row = int(max(0.0, (board.text_top - y) // LINE_H))
+    line_index = int(board.text_scroll) + min(row, board.text_visible-1)
+    start, end = board.text_lines[line_index]
     best = start
     best_distance = None
     for offset in range(end - start + 1):
-        width = text_width(text[start : start + offset], size)
-        distance = abs(width - x)
+        width = text_width(board.composer[start : start + offset], TEXT_SIZE)
+        distance = abs(board.text_x + width - x)
         if best_distance is None or distance < best_distance:
             best_distance = distance
             best = start + offset
@@ -402,6 +424,7 @@ def editor_layout(board, width):
     y = 24.0
     board.text_lines = lines
     board.text_visible = visible
+    board.text_scroll = max(0.0, min(board.text_scroll, len(lines) - visible))
     board.text_field_w = field_w
     board.text_x = x + BAR_PAD
     board.text_top = y + bar_h - BAR_PAD
@@ -502,6 +525,7 @@ class Board:
         self.pan = [120.0, 620.0]
         self.entries = []
         self.catalog = Catalog()
+        self.last_export_directory = None
         self.organization = Organization()
         self.group_selected = set()
         self.group_drag = None
@@ -539,8 +563,9 @@ class Board:
         self.history = []
         self.future = []
         self.strip_hits = []
-        self.toolbar_hover = ""
+        self.toolbar_hover = self.toolbar_previous = ""
         self.toolbar_since = 0.0
+        self.toolbar_tip_pending = False
         self.toolbar_pressed = ""
         self.loaded_previews = OrderedDict()
         self.live_asset_id = ""
@@ -550,6 +575,8 @@ class Board:
         self.link_drag = None  # Direct 3D-output -> Mesh-input connection drag.
         self.texture_drop = None
         self.texture_effects = {}
+        self.motion = motion.Motion()
+        self.next_update = 0.
         self.orbit_drag = None
         self.text_drag = False
         self.text_word_drag = False
@@ -566,6 +593,7 @@ class Board:
 
     # data ---------------------------------------------------------------
     def load(self, context, entries):
+        self.motion = motion.Motion()
         self.dragging_positions.clear()
         self.layout_namespace=layout_key(context)
         layout = load_layout(context)
@@ -716,6 +744,8 @@ class Board:
         asset.elevation = self.catalog.assets[parent].elevation
         self.place_asset(asset.id, parent)
         self.order.append(asset.id)
+        if operation != "TEXTURE":
+            self.motion.arrive(asset.id, linked=parent in self.order)
         self.selected = {asset.id}
         self.group_selected.clear()
         if parent in self.organization.membership:
@@ -749,6 +779,7 @@ class Board:
         # bottom-left card, which may be far outside the current view.
         place_in_view(self, key)
         self.order.append(key)
+        self.motion.arrive(key)
         return key
 
     def add_pending(self, prompt):
@@ -761,6 +792,7 @@ class Board:
             return None
         slot = self.pending.pop(0)
         key = slot["key"]
+        self.motion.forget(key)
         if key in self.order:
             self.order.remove(key)
         self.positions.pop(key, None)
@@ -769,6 +801,7 @@ class Board:
         return key
 
     def forget(self, path):
+        self.motion.forget(path)
         organizing.sync_anchors(self)
         self.organization.membership.pop(path, None)
         if path in self.order:
@@ -790,8 +823,10 @@ class Board:
                 self.order.append(path)
             return asset
         slot = self.pending.pop(0) if consume_pending and self.pending else None
+        self.motion.queue_reveal(path, generated=slot is not None)
         if slot is not None:
             key = slot["key"]
+            self.motion.forget(key)
             self.positions[path] = self.positions.pop(key, self.new_slot())
             if key in self.scales:
                 self.scales[path] = self.scales.pop(key)
@@ -823,7 +858,11 @@ class Board:
         return self.scales.get(path, 1.0)
 
     def card_rect(self, path):
-        x, y = self.positions.get(path, (0.0, 0.0))
+        # Remote drags affect drawing and hit testing only. An unrelated save,
+        # upload or layout change must never persist another device's preview.
+        sync = getattr(self, "cloud_sync", None)
+        preview = sync.previews.get(path) if sync is not None else None
+        x, y = preview[0] if preview and path not in self.dragging_positions else self.positions.get(path, (0.0, 0.0))
         scale = self.scale_of(path)
         return (
             x * self.zoom + self.pan[0],
@@ -906,6 +945,23 @@ class Board:
         return (self.group_drag is not None or self.pan_drag is not None or self.card_drag is not None
                 or self.box_drag is not None or self.resize_drag is not None
                 or time.monotonic()-self.last_navigation < 0.2)
+
+    def scroll_prompt(self, mx, my, lines):
+        x, y, w, h = self.bar_rect
+        limit = len(self.text_lines) - self.text_visible
+        if not (self.focused and limit > 0 and x <= mx <= x+w and y <= my <= y+h):
+            return False
+        self.text_scroll = max(0.0, min(float(limit), self.text_scroll + lines))
+        return True
+
+    def zoom_at(self, mx, my, factor):
+        new = max(0.12, min(self.zoom * factor, 3.0))
+        ratio = new / self.zoom
+        self.pan[0] = mx - (mx - self.pan[0]) * ratio
+        self.pan[1] = my - (my - self.pan[1]) * ratio
+        self.zoom = new
+        self.last_navigation = time.monotonic()
+        self.hover = self.hit(mx, my)
 
     def fit(self):
         rectangles = [(self.positions[p][0], self.positions[p][1], CELL_W*self.scale_of(p), CELL_H*self.scale_of(p))
@@ -1250,6 +1306,11 @@ class Board:
         return changed
 
     def cleanup(self):
+        _image_quad.cache_clear()
+        _grid_batch.cache_clear()
+        _curve_batch.cache_clear()
+        toolbar._stroke_batch.cache_clear()
+        motion._field.cache_clear()
         for identifier in list(self.loaded_previews):
             self.unload_preview(identifier)
         for state in self.textures.values():
@@ -1271,15 +1332,29 @@ def draw_grid(board, width, height):
         spacing /= 2.0
     start_x = board.pan[0] % spacing
     start_y = board.pan[1] % spacing
-    dots = []
-    y = start_y
+    if start_x >= width or start_y >= height:
+        return
+    with gpu.matrix.push_pop():
+        gpu.matrix.translate((start_x, start_y, 0.))
+        shader = flat_shader()
+        shader.bind()
+        shader.uniform_float("color", DOT)
+        _grid_batch(spacing, width, height).draw(shader)
+
+
+@lru_cache(maxsize=1)
+def _grid_batch(spacing, width, height):
+    # Panning just translates the lattice. Rebuild only on zoom or resize.
+    vertices = []
+    y = 0.
     while y < height:
-        x = start_x
+        x = 0.
         while x < width:
-            dots.append((x, y, 1.8, 1.8))
+            vertices.extend(((x,y), (x+1.8,y), (x+1.8,y+1.8),
+                             (x,y), (x+1.8,y+1.8), (x,y+1.8)))
             x += spacing
         y += spacing
-    draw_rects(dots, DOT)
+    return batch_for_shader(flat_shader(), "TRIS", {"pos": vertices})
 
 
 def prompt_for(board, path):
@@ -1374,7 +1449,7 @@ def draw_composer(board, width):
 
     total = len(lines)
     visible = board.text_visible
-    first = int(max(0.0, min(board.text_scroll, total - visible)))
+    first = int(board.text_scroll)
     sel_start, sel_end = sorted((board.caret, board.anchor))
     caret_row, _column = caret_line(lines, board.caret)
 
@@ -1444,7 +1519,8 @@ def draw_composer(board, width):
 
 
 def remove_draw_handlers(board):
-    for space_type, attribute in ((bpy.types.SpaceImageEditor, "_handle_image"),):
+    for space_type, attribute in ((bpy.types.SpaceImageEditor, "_handle_image"),
+                                  (bpy.types.SpaceView3D, "_handle_placement")):
         handle = getattr(board, attribute, None)
         if handle is None:
             continue
@@ -1460,10 +1536,12 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 
 def import_image_file(context, source):
     """Register an external image on the board by giving it a gallery job."""
+    if not board_ready(context) or context.scene != BOARD.scene:
+        return None
     source = Path(str(source))
     if not source.is_file():
         return None
-    output = Path(bpy.path.abspath(context.scene.remi_image.output))
+    output = Path(layout_key(context))
     try:
         output.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -1491,7 +1569,9 @@ def import_image_file(context, source):
     if BOARD is not None and context.scene.get("remi_cloud_board_scope"):
         asset=BOARD.catalog.image(target,source.name)
         BOARD.place_asset(asset.id)
-        if asset.id not in BOARD.order:BOARD.order.append(asset.id)
+        if asset.id not in BOARD.order:
+            BOARD.order.append(asset.id)
+            BOARD.motion.queue_reveal(asset.id)
     return target
 
 
@@ -1507,6 +1587,8 @@ def incoming_folder(context):
 
 def drain_incoming(context):
     """Import anything dropped into the watched folder."""
+    if not board_ready(context):
+        return 0
     folder = incoming_folder(context)
     if folder is None:
         return 0
@@ -1552,7 +1634,7 @@ def paste_image(context):
 def start_splat(context):
     """Queue one separately identified 3D asset per selected image."""
     board = BOARD
-    if board is None:
+    if not board_ready(context):
         return False
     parents = [asset for asset in board.catalog.assets.values()
                if asset.id in board.selected and asset.kind == "IMAGE"
@@ -1573,6 +1655,8 @@ def create_meshes(context, identifiers):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     wanted = set(identifiers)
     targets = [asset for asset in board.catalog.assets.values()
                if asset.id in wanted and asset.kind == "SPLAT"
@@ -1590,6 +1674,34 @@ def create_meshes(context, identifiers):
     return created
 
 
+def import_asset(context, board, asset):
+    """Load a fresh copy. Only the toolbar action reuses previous imports."""
+    if asset.kind == "SPLAT":
+        obj = gaussian_splats.import_splats(context, asset.artifact)
+        obj["remi_source_image"] = next((item.artifact for item in board.catalog.ancestors(asset.id)
+                                         if item.kind == "IMAGE"), "")
+        imported = [obj]
+    elif asset.kind == "IMAGE":
+        imported = [scene_drop.image_reference(context, asset)]
+    else:
+        from .editing import import_working_mesh
+        imported = import_working_mesh(context, asset.mesh_source())
+    for obj in imported:
+        obj[OBJECT_ASSET_KEY] = asset.id
+        obj[OBJECT_REVISION_KEY] = asset.artifact
+    return imported
+
+
+def select_import(context, imported):
+    for other in context.view_layer.objects:
+        other.select_set(False)
+    for obj in imported:
+        obj.hide_set(False)
+        obj.hide_viewport = False
+        obj.select_set(True)
+    context.view_layer.objects.active = imported[0]
+
+
 def add_asset_to_scene(context, identifier):
     board = BOARD
     if board is None:
@@ -1602,24 +1714,8 @@ def add_asset_to_scene(context, identifier):
     imported = [obj for obj in context.scene.objects if obj.get(OBJECT_ASSET_KEY) == identifier
                 and obj.get(OBJECT_REVISION_KEY, asset.artifact if not asset.revisions else "") == asset.artifact]
     if not imported:
-        if asset.kind == "SPLAT":
-            obj = gaussian_splats.import_splats(context, asset.artifact)
-            source = next((item.artifact for item in board.catalog.ancestors(identifier) if item.kind == "IMAGE"), "")
-            obj["remi_source_image"] = source
-            imported = [obj]
-        else:
-            from .editing import import_working_mesh
-            imported = import_working_mesh(context, asset.mesh_source())
-        for obj in imported:
-            obj[OBJECT_ASSET_KEY] = identifier
-            obj[OBJECT_REVISION_KEY] = asset.artifact
-    for other in context.view_layer.objects:
-        other.select_set(False)
-    for obj in imported:
-        obj.hide_set(False)
-        obj.hide_viewport = False
-        obj.select_set(True)
-    context.view_layer.objects.active = imported[0]
+        imported = import_asset(context, board, asset)
+    select_import(context, imported)
     window = board_window(board)
     if window is not None:
         for area in window.screen.areas:
@@ -1648,13 +1744,7 @@ def add_assets_to_scene(context, identifiers):
     imported = [obj for obj in context.scene.objects if obj.get(OBJECT_ASSET_KEY) in ids]
     if not imported:
         return False
-    for other in context.view_layer.objects:
-        other.select_set(False)
-    for obj in imported:
-        obj.hide_set(False)
-        obj.hide_viewport = False
-        obj.select_set(True)
-    context.view_layer.objects.active = imported[0]
+    select_import(context, imported)
     window = board_window(board)
     if window is not None:
         for area in window.screen.areas:
@@ -1681,6 +1771,8 @@ def duplicate_assets(context, identifiers):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     wanted = set(identifiers)
     targets = [asset for asset in board.catalog.assets.values()
                if asset.id in wanted and asset.state == "READY" and not asset.hidden]
@@ -1812,6 +1904,8 @@ def add_selected_objects(context):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     if context.mode != "OBJECT":
         raise ValueError("Switch to Object Mode first")
     if context.scene != board.scene:
@@ -1834,6 +1928,7 @@ def add_selected_objects(context):
         created.append(_add_splat_object_asset(context, board, obj))
     for asset in created:
         place_in_view(board, asset.id)
+        board.motion.queue_reveal(asset.id)
     board.selected = {asset.id for asset in created}
     organizer(board)
     board.group_selected.clear()
@@ -1879,7 +1974,7 @@ def texture_source(board, asset):
     """Resolve a linked 3D source, preferring splat lineage over mesh lineage."""
     explicit = asset.links.get("texture_source")
     candidates = [board.catalog.assets.get(explicit)] if explicit else list(board.catalog.ancestors(asset.id))
-    usable = [item for item in candidates if item is not None and not item.hidden
+    usable = [item for item in candidates if item is not None and item.id != asset.id and not item.hidden
               and item.kind in {"SPLAT", "MESH"} and item.state == "READY"]
     return (next((item for item in usable if item.kind == "SPLAT"), None)
             or next((item for item in usable if item.kind == "MESH"), None))
@@ -1890,6 +1985,8 @@ def queue_texture(context, mesh_id, source_id=None):
     board = BOARD
     if board is None:
         raise ValueError("Open the Remi Board first")
+    if not board_ready(context):
+        raise ValueError("Wait for the selected project to finish loading")
     parent = board.catalog.assets.get(mesh_id)
     if parent is None or parent.kind != "MESH" or parent.state != "READY" or parent.hidden:
         raise ValueError("Choose a completed mesh card")
@@ -1901,19 +1998,23 @@ def queue_texture(context, mesh_id, source_id=None):
     if not Path(parent.mesh_source()).is_file() or not Path(source_path).is_file():
         raise ValueError("The mesh or source file is missing")
     settings = board.scene.remi_texture
-    with context.temp_override(scene=board.scene):
-        options = {"python": generation_options(bpy.context)["python"],
-                   "output": str(board.output_directory()), "mesh_artifact": parent.mesh_source(),
-                   "source_asset": source.id,
-                   "texture": {"texture_size": int(settings.texture_size),
-                               "match_distance": float(settings.match_distance),
-                               "layer_width": float(settings.layer_width),
-                               "normal_smoothing": int(settings.normal_smoothing)}}
-        if source.kind == "SPLAT":
-            options["gaussian_source"] = source.artifact
-        else:
-            options["source_kind"] = "MESH"
-            options["source_mesh"] = source.mesh_source()
+    uv = board.scene.remi_settings
+    options = {"output": str(board.output_directory()), "mesh_artifact": parent.mesh_source(),
+               "source_asset": source.id,
+               "texture": {"texture_size": int(settings.texture_size),
+                           "uv_profile": uv.bake_uv_profile,
+                           "uv_margin_px": int(uv.bake_uv_margin_px),
+                           "uv_preserve_seams": bool(uv.bake_uv_preserve_seams)}}
+    if source.kind == "SPLAT":
+        options["gaussian_source"] = source.artifact
+        options["texture"].update(match_distance=float(settings.match_distance),
+                                  layer_width=float(settings.layer_width),
+                                  normal_smoothing=int(settings.normal_smoothing))
+    else:
+        options["source_kind"] = "MESH"
+        options["source_mesh"] = source.mesh_source()
+        options["texture"].update(ao_samples=int(uv.bake_ao_samples),
+                                  include_metallic=bool(uv.bake_include_metallic))
     # A second drop while this exact recipe is pending selects its existing job.
     # A completed bake can still be repeated intentionally as a new result.
     existing = next((asset for asset in board.catalog.assets.values()
@@ -1938,7 +2039,7 @@ def queue_texture(context, mesh_id, source_id=None):
     return result
 
 
-def queue_textures(context, identifiers):
+def queue_textures(context, identifiers, *, own_materials=False):
     """Queue a texture bake for every selected mesh that has an appearance source."""
     board = BOARD
     if board is None:
@@ -1947,8 +2048,9 @@ def queue_textures(context, identifiers):
     targets = [asset for asset in board.catalog.assets.values()
                if asset.id in wanted and asset.kind == "MESH"
                and asset.state == "READY" and not asset.hidden
-               and texture_source(board, asset) is not None]
-    results = [queue_texture(context, asset.id) for asset in targets]
+               and (own_materials or texture_source(board, asset) is not None)]
+    results = [queue_texture(context, asset.id, asset.id if own_materials else None)
+               for asset in targets]
     if not results:
         raise ValueError("No selected meshes have a linked 3D source")
     board.selected = {asset.id for asset in results}
@@ -1957,27 +2059,58 @@ def queue_textures(context, identifiers):
     return results
 
 
+def _project_directory():
+    if bpy.data.filepath:
+        return Path(bpy.data.filepath).parent
+    documents = Path.home() / "Documents"
+    return documents if documents.is_dir() else Path.home()
+
+
+def _export_directory():
+    last = getattr(BOARD, "last_export_directory", None)
+    return last if last and last.is_dir() else _project_directory()
+
+
+def _export_destination(path):
+    """Keep // relative to the project and bare names relative to the picker."""
+    if not str(path).strip():
+        raise ValueError("Choose an export path")
+    path = Path(bpy.path.abspath(str(path), start=str(_project_directory()))).expanduser()
+    if not path.is_absolute():
+        path = _export_directory() / path
+    return path.resolve()
+
+
+def _export_source(asset):
+    if asset is None or asset.state != "READY" or not asset.export_source():
+        return None
+    source = Path(bpy.path.abspath(asset.export_source())).expanduser().resolve()
+    return source if source.is_file() else None
+
+
+def _available_export_path(directory, source):
+    target = directory / source.name
+    index = 2
+    while target.exists() or target.is_symlink():
+        target = directory / f"{source.stem}-{index}{source.suffix}"
+        index += 1
+    return target
+
+
 def export_assets(assets, directory):
     """Copy each asset artifact into a directory; never overwrite an existing file."""
-    directory = Path(bpy.path.abspath(str(directory))).resolve()
+    directory = _export_destination(directory)
     directory.mkdir(parents=True, exist_ok=True)
     exported = []
     seen = set()
     for asset in assets:
-        source = Path(asset.export_source()).resolve()
-        if source in seen:
+        source = _export_source(asset)
+        if source is None or source in seen:
             continue
         seen.add(source)
-        if not source.is_file():
-            continue
-        target = directory / source.name
-        exact = target.exists() and target.resolve() == source
-        index = 2
-        stem, suffix = target.stem, target.suffix
-        while target.exists() and not exact:
-            target = directory / f"{stem}-{index}{suffix}"
-            index += 1
-        if not exact:
+        target = source
+        if source.parent != directory:
+            target = _available_export_path(directory, source)
             shutil.copy2(source, target)
         exported.append(target)
     return exported
@@ -2052,14 +2185,8 @@ def run_strip_action(context, action, path):
         editor_layout(board, board.region[0])
 
 
-def curve_vertices(start, end, width=0.8):
-    bend = max(30.0, abs(end[0]-start[0])*0.5)
-    points = []
-    for index in range(25):
-        t = index/24
-        s = 1-t
-        points.append((s**3*start[0] + 3*s*s*t*(start[0]+bend) + 3*s*t*t*(end[0]-bend) + t**3*end[0],
-                       s**3*start[1] + 3*s*s*t*start[1] + 3*s*t*t*end[1] + t**3*end[1]))
+def curve_vertices(start, end, width=0.8, progress=1.):
+    points = [texture_effects._point(start, end, progress*index/24) for index in range(25)]
     vertices = []
     for a, b in zip(points, points[1:]):
         dx, dy = b[0]-a[0], b[1]-a[1]
@@ -2070,7 +2197,12 @@ def curve_vertices(start, end, width=0.8):
     return vertices
 
 
-def draw_curve(start, end, colour, width=0.8):
+@lru_cache(maxsize=128)
+def _curve_batch(dx, dy, width):
+    return batch_for_shader(flat_shader(), "TRIS", {"pos": curve_vertices((0, 0), (dx, dy), width)})
+
+
+def draw_curve(start, end, colour, width=0.8, *, progress=1.):
     if (max(start[0], end[0]) < 0 or min(start[0], end[0]) > BOARD.region[0]
             or max(start[1], end[1]) < 0 or min(start[1], end[1]) > BOARD.region[1]):
         return
@@ -2078,10 +2210,30 @@ def draw_curve(start, end, colour, width=0.8):
     program = flat_shader()
     program.bind()
     program.uniform_float("color", colour)
-    batch_for_shader(program, "TRIS", {"pos": curve_vertices(start, end, width)}).draw(program)
+    if progress < 1:
+        vertices = curve_vertices(start, end, width, progress)
+        batch_for_shader(program, "TRIS", {"pos": vertices}).draw(program)
+    else:
+        with gpu.matrix.push_pop():
+            gpu.matrix.translate((*start, 0.))
+            _curve_batch(end[0]-start[0], end[1]-start[1], width).draw(program)
 
 
-def draw_connections(board):
+def _draw_arriving_link(start, end, elapsed, colour):
+    t = min(1., max(0., elapsed / motion.CONNECTION))
+    progress = t*(.74+.26*t)
+    draw_curve(start, end, (.65, .58, .84, .7) if t < 1 else colour, progress=progress)
+    opacity = 1 - max(0., (elapsed-motion.CONNECTION)/motion.TRAIL)
+    for i, (red, green, blue) in enumerate(motion.TRAIL_COLORS):
+        at = progress-i*.035
+        if at < 0:
+            break
+        x, y = texture_effects._point(start, end, at)
+        size = 2 if i else 3
+        draw_rect(x-1, y-1, size, size, (red/255, green/255, blue/255, opacity*(1-i*.16)))
+
+
+def draw_connections(board, now):
     order = set(board.order)
     texture_links = []
     for key in board.order:
@@ -2091,8 +2243,18 @@ def draw_connections(board):
         px, py, pw, ph = board.card_rect(asset.parent)
         x, y, w, h = board.card_rect(key)
         selected = key in board.selected or asset.parent in board.selected
-        draw_curve((px+pw+5, py+ph/2), (x-5, y+h/2),
-                   (*ACCENT[:3], 0.65) if selected else (0.55,0.55,0.6,0.24))
+        start, end = (px+pw, py+ph/2), (x, y+h/2)
+        colour = (*ACCENT[:3], .65) if selected else (.55, .55, .6, .24)
+        arrival = board.motion.arrivals.get(key)
+        if arrival and asset.state not in {"QUEUED", "RUNNING", "SYNCING"}:
+            board.motion.arrivals.pop(key)
+            arrival = None
+        if (arrival and arrival[1] and now-arrival[0] < motion.CONNECTION+motion.TRAIL
+                and x+w >= 0 and x <= board.region[0] and y+h >= 0 and y <= board.region[1]):
+            _draw_arriving_link(start, end, now-arrival[0], colour)
+            board.motion.fast = True
+        else:
+            draw_curve(start, end, colour)
         if asset.kind == "MESH" and asset.links.get("texture_source") in order:
             sx, sy = board.output_handle(asset.links["texture_source"])
             texture_links.append(((sx, sy), (x, y+h/2),
@@ -2139,11 +2301,13 @@ def _draw_board(board, width, height, background_width, background_height):
     draw_rect(0, 0, background_width, background_height, BG)
     draw_grid(board, width, height)
     organizing.draw(board)
-    draw_connections(board)
+    now = time.monotonic()
+    effects = board.motion
+    effects.begin(now, not bpy.context.preferences.view.use_reduce_motion
+                  and board.orbit_drag is None and not board.navigating())
+    draw_connections(board, now)
 
     zoom = board.zoom
-    now = time.monotonic()
-    pulse = 0.5 + 0.5 * math.sin(time.time() * 2.6)
     for path in board.order:
         x, y, w, h = board.card_rect(path)
         if x + w < 0 or x > width or y + h < 0 or y > height:
@@ -2158,25 +2322,45 @@ def _draw_board(board, width, height, background_width, background_height):
                 if asset.label:
                     draw_text(clip_text(asset.label, 10, w), x, y-15, 10, DIM)
                 continue
-            grey = 0.13 + 0.055 * pulse
-            draw_rect(x, y, w, h, (grey, grey, grey + 0.008, 1.0))
-            label = asset.status if asset is not None else "Generating image…"
-            draw_text(clip_text(label, 11, w-20), x+10, y+16, 11, DIM)
             if asset is not None:
-                draw_rect(x, y, w, 2.0, (0.28,0.28,0.3,1.0))
-                draw_rect(x, y, w*asset.progress, 2.0, ACCENT)
+                state, label, progress = asset.state, asset.status, asset.progress
+            elif board.running and board.pending and board.pending[0]["key"] == path:
+                job = bpy.context.window_manager.remi_image
+                state, label, progress = "RUNNING", job.status or "Generating image…", job.progress
+            else:
+                state, label, progress = "QUEUED", "Queued", 0.
+            transfer = 0
+            if state == "SYNCING":
+                transfer = 1 if asset.settings.get("cloud", {}).get("download_pending") else -1
+            opacity = None
+            if effects.enabled and effects.field_available and w*_DRAW_SCALE >= 32:
+                opacity = effects.draw_activity(path, now, (x, y, w, h), state, progress, transfer, _DRAW_SCALE)
+            if opacity is None:
+                opacity = 1.
+                draw_rect(x, y, w, h, motion.SURFACE)
+            elif not opacity:
+                continue
+            draw_text(clip_text(label, 11, w-20), x+10, y+16, 11, (*TEXT[:3], opacity))
+            if asset is not None or progress:
+                draw_rect(x, y, w, 2.0, (.28, .28, .3, opacity))
+                draw_rect(x, y, w*progress, 2.0, (*ACCENT[:3], opacity))
             if path in board.selected:
                 thickness = max(1.5, 2.0 * zoom)
-                draw_rect(x, y, w, thickness, ACCENT)
-                draw_rect(x, y, thickness, h, ACCENT)
-                draw_rect(x + w - thickness, y, thickness, h, ACCENT)
-                draw_rect(x, y + h - thickness, w, thickness, ACCENT)
+                draw_rect(x, y, w, thickness, (*ACCENT[:3], opacity))
+                draw_rect(x, y, thickness, h, (*ACCENT[:3], opacity))
+                draw_rect(x + w - thickness, y, thickness, h, (*ACCENT[:3], opacity))
+                draw_rect(x, y + h - thickness, w, thickness, (*ACCENT[:3], opacity))
             if path == board.hover or path in board.selected:
                 handle = max(7.0, 9.0 * zoom)
-                draw_rect(x + w - handle / 2, y - handle / 2, handle, handle, ACCENT)
+                draw_rect(x + w - handle / 2, y - handle / 2, handle, handle, (*ACCENT[:3], opacity))
             if asset is not None and asset.label:
-                draw_text(clip_text(asset.label, 10, w), x, y-15, 10, DIM)
+                draw_text(clip_text(asset.label, 10, w), x, y-15, 10, (*DIM[:3], opacity))
             continue
+        if effects.enabled and effects.restoring and asset is not None and asset.state == "READY":
+            effects.reveals.setdefault(path, (None, False))
+        if path in effects.reveals and (path in board.preview_errors or asset is None
+                or asset.state != "READY" or asset.status.startswith("Preview unavailable")):
+            effects.forget(path)
         cached = board.texture(path)
         if cached is None:
             draw_rect(x, y, w, h, (0.11, 0.11, 0.12, 1.0))
@@ -2197,7 +2381,9 @@ def _draw_board(board, width, height, background_width, background_height):
             draw_y = y + (h - draw_h) / 2
             if asset is not None and asset.kind != "IMAGE":
                 draw_rect(x, y, w, h, (0.11, 0.11, 0.12, 1.0))
-            draw_image(texture, draw_x, draw_y, draw_w, draw_h, premultiplied)
+            entrance, generated = effects.reveal(path, now) if path in effects.reveals else (1., False)
+            draw_image(texture, draw_x, draw_y, draw_w, draw_h, premultiplied,
+                       entrance=entrance, generated=generated)
         if path in board.selected:
             thickness = max(1.5, 2.0 * zoom)
             draw_rect(draw_x, draw_y, draw_w, thickness, ACCENT)
@@ -2240,6 +2426,7 @@ def _draw_board(board, width, height, background_width, background_height):
             hx, hy = draw_x + draw_w, draw_y
             draw_rect(hx - handle / 2, hy - handle / 2, handle, handle, ACCENT)
 
+    effects.restoring = False
     if board.link_drag is not None:
         source = board.catalog.assets.get(board.link_drag["source"])
         if source is not None:
@@ -2323,10 +2510,14 @@ def save_layout(context):
         return
     organizing.sync_anchors(board)
     model = organizer(board)
+    saved_positions = board.positions
+    active_drag = board.card_drag or board.group_drag
+    if active_drag:
+        saved_positions = {**saved_positions, **active_drag.get("positions", {})}
     payload = {
         "positions": {
             str(item): [round(float(pos[0]), 2), round(float(pos[1]), 2)]
-            for item, pos in board.positions.items()
+            for item, pos in saved_positions.items()
             if not str(item).startswith("pending")
         },
         "scales": {
@@ -2453,6 +2644,9 @@ class REMI_BOARD_OT_run(Operator):
             print(f"Remi board: drag images into {folder} or press Ctrl+V to paste")
         board._handle_image = bpy.types.SpaceImageEditor.draw_handler_add(
             board_draw, (), "WINDOW", "POST_PIXEL"
+        )
+        board._handle_placement = bpy.types.SpaceView3D.draw_handler_add(
+            scene_drop.draw, (board,), "WINDOW", "POST_VIEW"
         )
         if not bpy.app.timers.is_registered(board_tick):
             bpy.app.timers.register(board_tick, first_interval=0.5)
@@ -2612,6 +2806,9 @@ class REMI_BOARD_OT_run(Operator):
         board = BOARD
         if board is None or board is not self._board:
             return {"CANCELLED"}
+        if not board_ready(context, fast=True):
+            self._release_input(board)
+            return {"PASS_THROUGH"}
         area = board_area(board, context.window)
         region = window_region(area) if area is not None else None
         if region is None:
@@ -2619,7 +2816,8 @@ class REMI_BOARD_OT_run(Operator):
             return {"PASS_THROUGH"}
         # Region x/y are already window-relative; adding area.x/y double-counts
         # the offset in split editors (and steals input from the next editor).
-        mx, my = logical_pointer(event.mouse_x, event.mouse_y, region, ui_scale(context))
+        scale = ui_scale(context)
+        mx, my = logical_pointer(event.mouse_x, event.mouse_y, region, scale)
         board.region = board_logical_size(area, region)
         inside = 4 <= mx < board.region[0] - 4 and 4 <= my < board.region[1] - 4
         dragging = any((board.pan_drag is not None, board.card_drag is not None,
@@ -2658,6 +2856,29 @@ class REMI_BOARD_OT_run(Operator):
                 or event.type in {"F3", "F11", "F12"}):
             return {"PASS_THROUGH"}
 
+        if event.type in {"TRACKPADPAN", "TRACKPADZOOM"}:
+            # Ignore residual scroll momentum once a drag has grabbed the board.
+            if dragging:
+                return {"RUNNING_MODAL"}
+            # Blender encodes the gesture in prev_xy even with a stationary pointer.
+            dx = event.mouse_x - event.mouse_prev_x
+            dy = event.mouse_y - event.mouse_prev_y
+            if event.type == "TRACKPADPAN" and not event.ctrl:
+                if not board.scroll_prompt(mx, my, dy / scale / LINE_H):
+                    board.pan[0] += dx / scale
+                    board.pan[1] += dy / scale
+                    board.last_navigation = time.monotonic()
+                    board.hover = board.hit(mx, my)
+            else:
+                # Pinch reports magnification units, Ctrl-scroll reports pixels.
+                units = 125.0 if event.type == "TRACKPADZOOM" else 300.0 * scale
+                delta = -(dx + dy) / units
+                if context.preferences.inputs.invert_mouse_zoom:
+                    delta = -delta
+                board.zoom_at(mx, my, math.exp(max(-4.0, min(4.0, delta))))
+            area.tag_redraw()
+            return {"RUNNING_MODAL"}
+
         with context.temp_override(area=area, region=region):
             handled_tool = toolbar.handle_event(context, board, event, mx, my, dragging)
         if handled_tool:
@@ -2682,24 +2903,7 @@ class REMI_BOARD_OT_run(Operator):
             return {"RUNNING_MODAL"}
 
         if event.type == "ESC" and event.value == "PRESS":
-            if board.card_drag is not None and "positions" in board.card_drag:
-                drag = board.card_drag
-                organizing.cancel_drag(board, drag)
-                board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
-                end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
-                self._release_input(board)
-                save_layout(context)
-                self._redraw(context)
-                return {"RUNNING_MODAL"}
-            if board.card_drag is not None and board.texture_drop is not None:
-                drag = board.card_drag
-                board.positions[drag["path"]] = list(drag["origin"])
-                board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
-                end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
+            if board.card_drag is not None:
                 self._release_input(board)
                 save_layout(context)
                 self._redraw(context)
@@ -2722,6 +2926,7 @@ class REMI_BOARD_OT_run(Operator):
         if (board.card_drag is not None and event.type in {"LEFT_CTRL", "RIGHT_CTRL"}
                 and event.value == "PRESS"):
             board.card_drag["move_only"] = True
+            scene_drop.clear(board)
             board.texture_drop = None
             board.group_drop = None
             self._redraw(context)
@@ -2750,15 +2955,7 @@ class REMI_BOARD_OT_run(Operator):
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
             if board.text_drag and board.focused:
-                caret = caret_from_point(
-                    board.text_lines,
-                    board.composer,
-                    mx,
-                    my,
-                    TEXT_SIZE,
-                    board.text_x,
-                    board.text_top,
-                )
+                caret = caret_from_point(board, mx, my)
                 if board.text_word_drag:
                     start, end = word_at(board.composer, caret)
                     board.caret = end if caret >= board.anchor else start
@@ -2780,14 +2977,29 @@ class REMI_BOARD_OT_run(Operator):
                 if not drag["moved"] and math.hypot(mx-drag["start"][0], my-drag["start"][1]) < 4:
                     return {"RUNNING_MODAL"}
                 drag["moved"] = True
+                if not inside:
+                    if not drag.get("outside"):
+                        # The card stays at its original position while a copy
+                        # follows the pointer outside the board.
+                        organizing.cancel_drag(board, drag)
+                        board.texture_drop = None
+                        from ..cloud.board_sync import end_live
+                        end_live(context, drag["targets"])
+                        drag["outside"] = True
+                        self._redraw(context)
+                    scene_drop.preview(context, board, event)
+                    return {"RUNNING_MODAL"}
+                if drag.pop("outside", False):
+                    scene_drop.clear(board)
                 nx = (mx - drag["dx"] - board.pan[0]) / board.zoom
                 ny = (my - drag["dy"] - board.pan[1]) / board.zoom
                 position = board.positions.get(drag["path"])
                 if position is not None:
                     board.move_selected(drag["path"], nx - position[0], ny - position[1])
+                board.texture_drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
+                if position is not None:
                     from ..cloud.board_sync import live as live_moves
                     live_moves(context, drag.get("targets") or [drag["path"]])
-                board.texture_drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
                 board.group_drop = None if board.texture_drop is not None else organizing.drop_target(board, drag, mx, my)
             elif board.pan_drag is not None:
                 board.last_navigation = time.monotonic()
@@ -2814,26 +3026,20 @@ class REMI_BOARD_OT_run(Operator):
             return {"RUNNING_MODAL"}
 
         if event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"} and event.value == "PRESS":
-            editor_layout(board, board.region[0])
-            bx, by, bw, bh = board.bar_rect
-            over_bar = bx <= mx <= bx + bw and by <= my <= by + bh
-            if board.focused and over_bar and len(board.text_lines) > board.text_visible:
-                step = -1 if event.type == "WHEELUPMOUSE" else 1
-                limit = len(board.text_lines) - board.text_visible
-                board.text_scroll = max(0.0, min(float(limit), board.text_scroll + step))
-                self._redraw(context)
+            if board.card_drag is not None and not inside:
+                scene_drop.rotate(context, board, event)
                 return {"RUNNING_MODAL"}
-            factor = 1.15 if event.type == "WHEELUPMOUSE" else 1 / 1.15
-            old = board.zoom
-            new = max(0.12, min(old * factor, 3.0))
-            board.pan[0] = mx - (mx - board.pan[0]) * (new / old)
-            board.pan[1] = my - (my - board.pan[1]) * (new / old)
-            board.zoom = new
-            board.last_navigation = time.monotonic()
+            step = -1 if event.type == "WHEELUPMOUSE" else 1
+            if not board.scroll_prompt(mx, my, step):
+                board.zoom_at(mx, my, 1.15 ** -step)
             self._redraw(context)
             return {"RUNNING_MODAL"}
 
         if event.type == "RIGHTMOUSE" and event.value == "PRESS":
+            if board.card_drag is not None:
+                self._release_input(board)
+                self._redraw(context)
+                return {"RUNNING_MODAL"}
             bx, by, bw, bh = board.bar_rect
             if bx <= mx <= bx+bw and by <= my <= by+bh:
                 board.focused = board.text_drag = False
@@ -2880,15 +3086,7 @@ class REMI_BOARD_OT_run(Operator):
                     submit_current(context)
                 else:
                     board.focused = True
-                    caret = caret_from_point(
-                        board.text_lines,
-                        board.composer,
-                        mx,
-                        my,
-                        TEXT_SIZE,
-                        board.text_x,
-                        board.text_top,
-                    )
+                    caret = caret_from_point(board, mx, my)
                     last_x, last_y, last_time, count = board.text_clicks
                     now = time.time()
                     if now - last_time < 0.4 and abs(mx - last_x) < 8 and abs(my - last_y) < 8:
@@ -2976,6 +3174,7 @@ class REMI_BOARD_OT_run(Operator):
                     "moved": False,
                     "origin": list(board.positions[path]),
                     "move_only": event.ctrl,
+                    "revision": scene_drop.revision(asset),
                 }
             self._redraw(context)
             return {"RUNNING_MODAL"}
@@ -2998,22 +3197,43 @@ class REMI_BOARD_OT_run(Operator):
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
             drag = board.card_drag
+            if drag is not None and not inside:
+                target = scene_drop.target(context, board, event)
+                self._release_input(board)
+                board.last_click = (None, 0.0)
+                self._redraw(context)
+                if drag.get("placement_error"):
+                    self.report({"WARNING"}, drag["placement_error"])
+                elif target is not None:
+                    try:
+                        with context.temp_override(area=target.area, region=target.region):
+                            bpy.ops.remi_board.place_asset("EXEC_DEFAULT", True, asset_id=drag["path"],
+                                                           offset=target.offset, angle=target.angle)
+                    except RuntimeError as exc:
+                        self.report({"WARNING"}, str(exc))
+                return {"RUNNING_MODAL"}
+            scene_drop.clear(board)
             drop = texture_drop_target(board, mx, my, move_only=event.ctrl or not inside)
+            if drag and board.texture_drop and not event.ctrl and not drag.get("move_only"):
+                if not drop or drop["target"] != board.texture_drop["target"]:
+                    # A peer moved or removed the hovered mesh before release.
+                    self._release_input(board)
+                    self._redraw(context)
+                    return {"RUNNING_MODAL"}
             board.texture_drop = None
             board.group_drop = None
             if drop is not None:
                 board.positions[drag["path"]] = list(drag["origin"])
                 board.dragging_positions.clear()
-                from ..cloud.board_sync import end_live, force_positions
+                from ..cloud.board_sync import end_live
                 end_live(context, drag.get("targets") or [drag["path"]])
-                force_positions(context, drag.get("targets") or [drag["path"]])
                 board.card_drag = None
                 board.last_click = (None, 0.0)
                 try:
                     queue_texture(context, drop["target"], drop["source"])
                 except (ValueError, OSError) as exc:
                     self.report({"WARNING"}, str(exc))
-                # Commit the restored origin even when queueing raised.
+                # The texture request leaves the original layout unchanged.
                 save_layout(context)
                 self._redraw(context)
                 return {"RUNNING_MODAL"}
@@ -3066,6 +3286,11 @@ class REMI_BOARD_OT_run(Operator):
 
     @staticmethod
     def _release_input(board):
+        scene_drop.clear(board)
+        drag = board.card_drag or board.group_drag
+        if drag:
+            organizing.cancel_drag(board, drag)
+        targets = list(getattr(board, "dragging_positions", ()))
         board.focused = False
         board.pan_drag = board.card_drag = board.resize_drag = None
         board.group_drag = None
@@ -3074,12 +3299,12 @@ class REMI_BOARD_OT_run(Operator):
         board.orbit_drag = None
         board.link_drag = None
         board.texture_drop = None
-        board.toolbar_pressed = board.toolbar_hover = ""
+        board.toolbar_pressed = board.toolbar_hover = board.toolbar_previous = ""
         board.text_drag = board.text_word_drag = False
         getattr(board, "dragging_positions", set()).clear()
         try:
             from ..cloud.board_sync import end_live
-            end_live(bpy.context)
+            end_live(bpy.context, targets)
         except Exception:
             pass
 
@@ -3094,7 +3319,7 @@ class REMI_BOARD_OT_run(Operator):
 def submit_current(context):
     """Queue whatever is typed in the board's composer."""
     board = BOARD
-    if board is None:
+    if not board_ready(context):
         return False
     text = board.composer.strip()
     if not text:
@@ -3132,6 +3357,19 @@ def board_tick():
     if window is None:
         stop_board()
         return None
+    # Short transitions use the existing timer. Intermediate frames only
+    # invalidate the board region, never poll workers or prepare thumbnails.
+    now = time.monotonic()
+    sync = getattr(board, "cloud_sync", None)
+    if (board.motion.fast and now < board.next_update and board.orbit_drag is None
+            and not (board.texture_drop or board.texture_effects or (sync and sync.previews))):
+        area = board_area(board, window)
+        region = window_region(area) if area is not None else None
+        if region is not None:
+            board.motion.fast = False
+            region.tag_redraw()
+            return 1/30
+    board.next_update = now + .1
     try:
         # A window override resets Blender's scene context. Apply the source
         # scene in a nested override so an isolated edit cannot change the board.
@@ -3145,15 +3383,18 @@ def board_tick():
         return None
     if board.orbit_drag is not None:
         return 1/120
-    animated = board.texture_drop is not None or bool(board.texture_effects)
-    return 1/30 if animated and board_area(board) is not None else 0.1
+    sync = getattr(board, "cloud_sync", None)
+    animated = ((sync is not None and bool(sync.previews))
+                or board.texture_drop is not None or bool(board.texture_effects)
+                or board.motion.fast)
+    board.motion.fast = False
+    return 1/30 if animated and board_area(board, window) is not None else 0.1
 
 
 def advance_board(context):
-    """Pulse pending cards, advance the queue, pick up finished images."""
+    """Advance the queue and pick up finished images at the normal service rate."""
     board = BOARD
     state = context.window_manager.remi_image
-    changed = False
     now = time.monotonic()
     changed = texture_effects.update(board, now)
     if now >= board.next_service:
@@ -3170,7 +3411,7 @@ def advance_board(context):
                     board.order.append(asset.id)
             save_layout(context)
             changed = True
-        if not state.busy and board.ticks % 3 == 0:
+        if not state.busy and board.ticks % 3 == 0 and board_ready(context):
             entries = gallery_entries(context)
             if len(entries) > board.known:
                 board.reload(context)
@@ -3191,8 +3432,14 @@ def advance_board(context):
     if area is not None:
         changed = board.prepare_preview() or changed
         if (changed or board.focused or board.running or board.runner.job is not None
-                or board.texture_drop is not None or board.texture_effects or toolbar.wants_redraw(board, now)):
+                or board.texture_drop is not None or board.texture_effects
+                or toolbar.wants_redraw(board, now)):
             area.tag_redraw()
+        elif board.motion.fast or board.motion.active:
+            region = window_region(area)
+            if region is not None:
+                region.tag_redraw()
+    board.motion.active = False
 
 
 # --------------------------------------------------------------------------
@@ -3262,11 +3509,21 @@ class REMI_BOARD_OT_delete(Operator):
         selected = BOARD.selected if not self.path or self.path in BOARD.selected else {self.path}
         return [identifier for identifier in BOARD.order if identifier in selected and identifier in BOARD.catalog.assets]
 
+    def can_delete(self, targets):
+        from ..cloud.board_sync import active_cloud_job
+        if any(active_cloud_job(BOARD.catalog.assets[key]) for key in targets):
+            self.report({"WARNING"}, "Wait for the shared jobs to finish before deleting these cards")
+            return False
+        return bool(targets)
+
     def invoke(self, context, event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if BOARD is not None and not self.path and getattr(BOARD, "group_selected", set()):
             return bpy.ops.remi_board.ungroup()
         targets = self.targets()
-        if not targets:
+        if not self.can_delete(targets):
             return {"CANCELLED"}
         return context.window_manager.invoke_confirm(
             self,
@@ -3278,22 +3535,29 @@ class REMI_BOARD_OT_delete(Operator):
         )
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         board = BOARD
         if board is not None and not self.path and getattr(board, "group_selected", set()):
             return bpy.ops.remi_board.ungroup()
         targets = self.targets()
-        if board is None or not targets:
+        if board is None or not self.can_delete(targets):
             return {"CANCELLED"}
+        from ..cloud.board_sync import get_sync, marker
         shared = {str(Path(value).resolve()) for identifier, asset in board.catalog.assets.items()
                   if identifier not in targets for value in asset.files()}
         errors, kept, removed = [], set(), 0
         for identifier in targets:
             asset = board.catalog.assets[identifier]
+            cloud = marker(asset).get("card_id")
+            if cloud and not get_sync(board).request_delete(context, asset, self.delete_files):
+                errors.append("Could not queue the shared deletion")
+                continue
             board.runner.cancel(context, board.catalog, identifier)
             board.unload_preview(identifier)
             board.release_texture(identifier)
             failed = False
-            if self.delete_files:
+            if self.delete_files and not cloud:
                 for value in asset.files():
                     path = Path(value).resolve()
                     if str(path) in shared:
@@ -3450,6 +3714,9 @@ class REMI_BOARD_OT_create_mesh(Operator):
                 and asset.state == "READY" and not asset.hidden]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Choose completed 3D source cards")
             return {"CANCELLED"}
@@ -3464,6 +3731,8 @@ class REMI_BOARD_OT_create_mesh(Operator):
         self.layout.label(text="Runs locally, outside the current scene", icon="INFO")
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         try:
             create_meshes(context, [asset.id for asset in self.targets()])
         except Exception as exc:
@@ -3475,8 +3744,12 @@ class REMI_BOARD_OT_create_mesh(Operator):
 class REMI_BOARD_OT_create_textured_mesh(Operator):
     bl_idname = "remi_board.create_textured_mesh"
     bl_label = "Create Textured Mesh on Board"
-    bl_description = "Bake the linked Gaussian or mesh appearance into this mesh as a new textured GLB"
+    bl_description = "Bake the mesh's materials or a linked appearance source to a new textured card"
     asset_id: StringProperty()
+    own_materials: BoolProperty(default=False, options={"SKIP_SAVE"})
+
+    def source(self, asset):
+        return asset if self.own_materials else texture_source(BOARD, asset)
 
     def targets(self):
         board = BOARD
@@ -3487,9 +3760,12 @@ class REMI_BOARD_OT_create_textured_mesh(Operator):
                        if asset.id in board.selected])
         return [asset for asset in candidates if asset is not None and asset.kind == "MESH"
                 and asset.state == "READY" and not asset.hidden
-                and texture_source(board, asset) is not None]
+                and self.source(asset) is not None]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Link a 3D source to the selected mesh(es) first")
             return {"CANCELLED"}
@@ -3497,23 +3773,36 @@ class REMI_BOARD_OT_create_textured_mesh(Operator):
 
     def draw(self, context):
         targets = self.targets()
+        if not targets:
+            self.layout.label(text="The selected mesh or source is no longer available", icon="ERROR")
+            return
         if len(targets) > 1:
             self.layout.label(text=f"Bake appearance into {len(targets)} mesh cards", icon="MESH_DATA")
         else:
             asset = targets[0] if targets else None
-            source = texture_source(BOARD, asset) if asset else None
+            source = self.source(asset) if asset else None
             self.layout.label(text=f"Mesh: {asset.title or 'Mesh'}" if asset else "Mesh", icon="MESH_DATA")
-            self.layout.label(text=f"Appearance: {source.title or '3D source'}" if source else "Appearance",
-                              icon="IMAGE_DATA")
-        settings = context.scene.remi_texture
+            appearance = "Own materials" if self.own_materials else source.title or "3D source"
+            self.layout.label(text=f"Appearance: {appearance}", icon="IMAGE_DATA")
+        settings = BOARD.scene.remi_texture
         self.layout.prop(settings, "texture_size", text="Texture")
-        self.layout.prop(settings, "match_distance")
-        self.layout.prop(settings, "normal_smoothing")
+        if any(self.source(target).kind == "SPLAT" for target in targets):
+            self.layout.prop(settings, "match_distance")
+            self.layout.prop(settings, "layer_width")
+            self.layout.prop(settings, "normal_smoothing")
+        if any(self.source(target).kind == "MESH" for target in targets):
+            self.layout.prop(BOARD.scene.remi_settings, "bake_ao_samples")
+            self.layout.prop(BOARD.scene.remi_settings, "bake_include_metallic")
+        self.layout.label(text="When generating UVs")
+        for field in ("bake_uv_profile", "bake_uv_margin_px", "bake_uv_preserve_seams"):
+            self.layout.prop(BOARD.scene.remi_settings, field)
         self.layout.label(text="The mesh and 3D cards stay unchanged", icon="INFO")
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         try:
-            queue_textures(context, [asset.id for asset in self.targets()])
+            queue_textures(context, [asset.id for asset in self.targets()], own_materials=self.own_materials)
         except (ValueError, OSError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -3526,6 +3815,8 @@ class REMI_BOARD_OT_unlink_texture(Operator):
     asset_id: StringProperty()
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         asset = BOARD.catalog.assets.get(self.asset_id) if BOARD is not None else None
         if asset is None:
             return {"CANCELLED"}
@@ -3552,6 +3843,9 @@ class REMI_BOARD_OT_run_flow(Operator):
                 and asset.state == "READY" and not asset.hidden]
 
     def invoke(self, context, _event):
+        if not board_ready(context):
+            return {"CANCELLED"}
+        self._source_catalog = BOARD.catalog
         if not self.targets():
             self.report({"ERROR"}, "Choose completed mesh cards")
             return {"CANCELLED"}
@@ -3566,6 +3860,8 @@ class REMI_BOARD_OT_run_flow(Operator):
         draw_flow_controls(self.layout, context, include_run=False)
 
     def execute(self, context):
+        if not board_ready(context, self):
+            return {"CANCELLED"}
         board = BOARD
         targets = self.targets()
         if board is None or not targets:
@@ -3591,26 +3887,39 @@ class REMI_BOARD_OT_export(Operator, ExportHelper):
     bl_idname = "remi_board.export_asset"
     bl_label = "Export Board Asset"
     filename_ext = ""
-    check_extension = False
-    asset_id: StringProperty()
+    filepath: StringProperty(name="File Path", subtype="FILE_PATH", maxlen=1024,
+                             options={"SKIP_SAVE", "OUTPUT_PATH", "PATH_SUPPORTS_BLEND_RELATIVE"})
+    asset_id: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         asset = BOARD.catalog.assets.get(self.asset_id) if BOARD is not None else None
-        if asset is None or asset.state != "READY":
+        source = _export_source(asset)
+        if source is None:
+            self.report({"ERROR"}, "Choose a ready card with a file to export")
             return {"CANCELLED"}
-        self.filepath = Path(asset.export_source()).name
+        self.filename_ext = source.suffix
+        self.filepath = str(_available_export_path(_export_directory(), source))
         return ExportHelper.invoke(self, context, event)
 
     def execute(self, context):
         asset = BOARD.catalog.assets.get(self.asset_id) if BOARD is not None else None
-        if asset is None or not Path(asset.export_source()).is_file():
-            return {"CANCELLED"}
         try:
-            if Path(self.filepath).resolve() != Path(asset.export_source()).resolve():
-                shutil.copy2(asset.export_source(), self.filepath)
-        except OSError as exc:
+            source = _export_source(asset)
+            if source is None:
+                raise ValueError("The board asset is no longer available")
+            target = _export_destination(self.filepath)
+            if target.is_dir() or not os.path.basename(self.filepath):
+                target = _available_export_path(target, source)
+            else:
+                target = Path(bpy.path.ensure_ext(str(target), source.suffix))
+            if target != source:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+        except (OSError, ValueError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        BOARD.last_export_directory = target.parent
+        self.report({"INFO"}, f"Exported to {target}")
         return {"FINISHED"}
 
 
@@ -3618,28 +3927,29 @@ class REMI_BOARD_OT_export_group(Operator):
     bl_idname = "remi_board.export_group"
     bl_label = "Export Selected Board Assets"
     bl_description = "Copy the selected cards' artifacts into a folder without overwriting files"
-    directory: StringProperty(subtype="DIR_PATH")
+    directory: StringProperty(subtype="DIR_PATH", options={
+        "HIDDEN", "SKIP_SAVE", "OUTPUT_PATH", "PATH_SUPPORTS_BLEND_RELATIVE"})
+    filter_folder: BoolProperty(default=True, options={"HIDDEN"})
 
     def assets(self):
         board = BOARD
         if board is None:
             return []
         return [asset for asset in board.catalog.assets.values()
-                if asset.id in board.selected and asset.state == "READY"
-                and not asset.hidden and Path(asset.artifact).is_file()]
+                if asset.id in board.selected and not asset.hidden and _export_source(asset) is not None]
 
     def invoke(self, context, _event):
         assets = self.assets()
         if not assets:
             self.report({"ERROR"}, "Choose ready cards with files to export")
             return {"CANCELLED"}
-        self.directory = str(Path(assets[0].artifact).parent)
-        return context.window_manager.invoke_props_dialog(self, width=480, confirm_text="Export")
+        self.directory = os.path.join(str(_export_directory()), "")
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
     def draw(self, context):
         count = len(self.assets())
         self.layout.label(text=f"Export {count} selected card(s)", icon="EXPORT")
-        self.layout.prop(self, "directory")
         self.layout.label(text="Existing files are kept; name collisions get a numeric suffix.")
 
     def execute(self, context):
@@ -3654,7 +3964,8 @@ class REMI_BOARD_OT_export_group(Operator):
         if not exported:
             self.report({"ERROR"}, "No selected artifacts could be exported")
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Exported {len(exported)} card(s) to {self.directory}")
+        BOARD.last_export_directory = exported[0].parent
+        self.report({"INFO"}, f"Exported {len(exported)} card(s) to {BOARD.last_export_directory}")
         return {"FINISHED"}
 
 
@@ -3690,6 +4001,8 @@ class REMI_BOARD_MT_image(Menu):
             elif asset.kind == "MESH":
                 layout.operator("remi_board.run_flow", icon="PLAY").asset_id = identifier
                 layout.operator("remi_board.create_lods", icon="MOD_DECIM").asset_id = identifier
+                op = layout.operator("remi_board.create_textured_mesh", text="Bake Mesh Materials", icon="RENDER_STILL")
+                op.asset_id, op.own_materials = identifier, True
                 if texture_source(BOARD, asset) is not None:
                     layout.operator("remi_board.create_textured_mesh", text="Create Textured Mesh", icon="TEXTURE").asset_id = identifier
                 if asset.links.get("texture_source"):
@@ -3709,7 +4022,11 @@ class REMI_BOARD_MT_image(Menu):
             op.action, op.asset_id = "details", identifier
         layout.separator()
         count = len(BOARD.selected) if identifier in BOARD.selected else 1
-        layout.operator("remi_board.delete", text=f"Delete {count} Selected Card(s) and Files", icon="TRASH").path = identifier
+        from ..cloud.board_sync import active_cloud_job
+        row = layout.row()
+        targets = BOARD.selected if identifier in BOARD.selected else {identifier}
+        row.enabled = not any(active_cloud_job(BOARD.catalog.assets[key]) for key in targets if key in BOARD.catalog.assets)
+        row.operator("remi_board.delete", text=f"Delete {count} Selected Card(s) and Files", icon="TRASH").path = identifier
 
 
 class REMI_BOARD_OT_create(Operator):
@@ -3757,12 +4074,7 @@ def stop_board(*, save=True):
     if board is None:
         return
     board.runner.close(bpy.context, board.catalog)
-    board.dragging_positions.clear()
-    try:
-        from ..cloud.board_sync import end_live
-        end_live(bpy.context)
-    except Exception:
-        pass
+    REMI_BOARD_OT_run._release_input(board)
     if save:
         try:
             window = board_window(board)
@@ -3808,6 +4120,8 @@ def before_undo(_unused):
     board = BOARD
     _undo_host = (board.scene.session_uid, board.scene.name, board.view_layer.name) if board is not None else None
     if board is not None:
+        if board.card_drag is not None:
+            REMI_BOARD_OT_run._release_input(board)
         board.cleanup()
 
 
@@ -3844,6 +4158,7 @@ CLASSES = (
     REMI_BOARD_OT_drop_images,
     REMI_BOARD_OT_add_object,
     REMI_BOARD_OT_add_asset,
+    scene_drop.REMI_BOARD_OT_place_asset,
     REMI_BOARD_OT_create_mesh,
     REMI_BOARD_OT_create_textured_mesh,
     REMI_BOARD_OT_unlink_texture,

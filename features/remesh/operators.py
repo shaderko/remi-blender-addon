@@ -10,10 +10,10 @@ from .service import create_candidate as _create_sdf_candidate
 
 
 class Remi_OT_SDFRemesh(Operator):
-    """Apply SDF voxel remesh to selected object (via geometry nodes on a copy)."""
+    """Rebuild a copy with the selected surface reconstruction method."""
     bl_idname = "remi.sdf_remesh"
-    bl_label = "SDF Voxel Remesh"
-    bl_description = "Duplicate selected object and apply SDF grid remesh via Geometry Nodes"
+    bl_label = "Remesh"
+    bl_description = "Rebuild the surface of a duplicate using the selected remesher"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -45,7 +45,7 @@ class Remi_OT_SDFRemesh(Operator):
                     f"Added {report['patch_faces']:,} hole-patch faces "
                     f"({report['boundary_coverage']:.0%} boundary coverage)",
                 )
-        self.report({"INFO"}, f"Applied SDF remesh to '{result.name}'")
+        self.report({"INFO"}, f"Remeshed '{result.name}'")
         return {"FINISHED"}
 
 
@@ -88,10 +88,10 @@ class Remi_OT_ApplyRemesh(Operator):
 
 
 class Remi_OT_Decimate(Operator):
-    """Run standalone PyMeshLab decimation on the active mesh."""
+    """Run adaptive decimation on the active mesh."""
     bl_idname = "remi.decimate"
-    bl_label = "Decimate (MeshLab)"
-    bl_description = "Run MeshLab quadric edge collapse on the active object"
+    bl_label = "Adaptive Decimation"
+    bl_description = "Reduce geometry to one budget with detail and camera weighting"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -112,14 +112,17 @@ class Remi_OT_Decimate(Operator):
         bpy.ops.object.select_all(action="DESELECT")
         candidate.select_set(True)
         context.view_layer.objects.active = candidate
-        self.report({"INFO"}, f"Decimated model imported as '{candidate.name}'")
+        if not results[-1]["reached"]:
+            self.report({"WARNING"}, f"Constraints limited reduction to {len(candidate.data.vertices):,} vertices")
+        else:
+            self.report({"INFO"}, f"Reduced to {len(candidate.data.vertices):,} vertices")
         return {"FINISHED"}
 
 
 class REMI_OT_create_lods(Operator):
     bl_idname = "remi.create_lods"
     bl_label = "Create LODs · Original Textures"
-    bl_description = "Create scene LOD meshes with the exact original materials and texture maps; no baking or export"
+    bl_description = "Use Remi adaptive reduction with the original materials and texture maps"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod

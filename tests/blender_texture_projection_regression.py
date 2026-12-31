@@ -1,9 +1,8 @@
-"""Texture workspace, mesh exchange, material import, and worker validation."""
+"""Board texture inputs, native projection, mirrored tangents and fresh packed material images."""
 import importlib.util
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 from unittest import mock
 
 import bpy
@@ -18,60 +17,22 @@ if "remi" not in sys.modules:
 else:
     remi = sys.modules["remi"]
 
-from remi.app.ui.workspace import active_workspace
 from remi.blender.gaussian_splats import import_splats
 from remi.blender.splat_projection import (
     apply_projection_material,
     export_mesh_archive,
     import_projection_result,
     projection_available,
+    projection_mesh,
     projection_preview,
     resolve_splat_source,
     source_label,
     write_world_splat_archive,
     _load_image,
 )
-from remi.features.texture.projection_area import state as projection_area
-from remi.blender.texture_layers import (
-    add_layer,
-    delete_layer,
-    rebuild_layer_material,
-    sync_base_layer,
-)
-from remi.features.texture import _before_load
-from remi.features.texture.operators import runtime as texture_runtime
-from remi.features.texture.panel import draw_texture
-from remi.features.texture.service import appearance_source, can_project
-from remi.integrations.splat_project.client import ProjectionJob
-from remi.integrations.triposplat.splat_data import save
-
-
-class Layout:
-    def __init__(self, parent=None):
-        self.operators = parent.operators if parent is not None else []
-        self.labels = parent.labels if parent is not None else []
-        self.props = parent.props if parent is not None else []
-        self.enabled = parent.enabled if parent is not None else True
-
-    def column(self, **kwargs):
-        return Layout(self)
-
-    row = column
-    box = column
-
-    def prop(self, owner, name, **kwargs):
-        self.props.append((owner, name, kwargs))
-
-    def label(self, **kwargs):
-        self.labels.append(kwargs.get("text", ""))
-
-    def separator(self):
-        pass
-
-    def operator(self, name, **kwargs):
-        value = SimpleNamespace(enabled=self.enabled, **kwargs)
-        self.operators.append((name, kwargs, value))
-        return value
+from remi.integrations.splat_texture import bake
+from remi.integrations.triposplat.splat_data import save, save_native
+from remi.features.board.gaussian_texture import prepare_uv
 
 
 def make_mesh():
@@ -100,18 +61,12 @@ def make_png(path, rgba):
     return path
 
 
-def operator_names(layout):
-    return [name for name, _kwargs, _value in layout.operators]
-
-
 remi.register()
 try:
-    wm = bpy.context.window_manager
     assert hasattr(bpy.context.scene, "remi_texture")
-    assert hasattr(wm, "remi_texture")
-    assert bpy.ops.remi.select_workspace.poll()
-    assert bpy.ops.remi.select_workspace(workspace="TEXTURE") == {"FINISHED"}
-    assert active_workspace(bpy.context) == "TEXTURE"
+    assert "project_splats" not in dir(bpy.ops.remi)
+    assert "project_view" not in dir(bpy.ops.remi)
+    assert "create_textured_mesh" in dir(bpy.ops.remi_board)
 
     with tempfile.TemporaryDirectory(prefix="remi-texture-test-") as directory:
         directory = Path(directory)
@@ -147,21 +102,28 @@ try:
         splat.rotation_euler = (0.0, 0.0, 0.0)
         splat.scale = (1.0, 1.0, 1.0)
 
-        bpy.context.scene.remi_generation.python = sys.executable
-        bpy.context.scene.remi_texture.pack_images = False
-        assert can_project(bpy.context)
-        assert bpy.context.scene.remi_texture.bake_method == "OCTREE"
-
-        layout = Layout()
-        draw_texture(layout, bpy.context)
-        names = operator_names(layout)
-        assert "remi.project_splats" in names
-        project_operator = next(value for name, _kwargs, value in layout.operators if name == "remi.project_splats")
-        assert project_operator.enabled
-        assert project_operator.text == "Bake Whole Mesh · Octree"
-        assert any(name == "match_distance" for _owner, name, _kwargs in layout.props)
-        assert "remi.texture_preview" not in names
-        assert not bpy.ops.remi.texture_preview.poll()
+        bpy.context.scene.remi_generation.python = ""
+        bpy.context.view_layer.update()
+        assert prepare_uv(mesh, 1024, lambda *_: None) == "EXISTING"
+        inputs = projection_mesh(bpy.context, mesh)
+        options = dict(texture_size=64, match_distance=0.02, layer_width=0.005, normal_smoothing=2)
+        cloud = directory / "cloud.splat"
+        save_native(cloud, load(splat_archive))
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("External projector launched")):
+            local_maps = bake(inputs, splat_archive, options, lambda *_: None)
+            cloud_maps = bake(inputs, cloud, options, lambda *_: None)
+        assert local_maps == cloud_maps
+        assert local_maps["report"]["hits"] > 2000
+        for key in ("albedo", "normal", "confidence"):
+            assert local_maps[key].startswith(b"\x89PNG")
+        def stop(*_):
+            raise InterruptedError("cancelled")
+        try:
+            bake(inputs, cloud, options, stop)
+        except InterruptedError:
+            pass
+        else:
+            raise AssertionError("Cancellation ignored")
 
         exchange = directory / "mesh.npz"
         export_mesh_archive(bpy.context, mesh, exchange)
@@ -186,23 +148,11 @@ try:
         mesh.scale = (1, 1, 1)
         bpy.context.view_layer.update()
 
-        # The screen-space projection area is a simple transient lasso.
-        projection_area.clear()
-        assert hasattr(bpy.ops.remi, "draw_projection_area")
-        assert hasattr(bpy.ops.remi, "clear_projection_area")
-        projection_area.points = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]
-        projection_area.width = 10
-        projection_area.height = 10
-        assert projection_area.has_points()
-        area_layout = Layout()
-        draw_texture(area_layout, bpy.context)
-        whole_bake = next(value for name, _kwargs, value in area_layout.operators if name == "remi.project_splats")
-        assert not whole_bake.enabled
-        assert projection_area.normalized() == [
-            (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)
-        ]
-        projection_area.clear()
-        assert not projection_area.has_points()
+        # A formally valid but tiny atlas should be recharted on the worker copy.
+        for loop in mesh.data.uv_layers.active.data:
+            loop.uv *= 0.02
+        assert prepare_uv(mesh, 1024, lambda *_: None) != "EXISTING"
+        assert prepare_uv(mesh, 1024, lambda *_: None) == "EXISTING"
 
         paths = {
             "albedo": str(make_png(directory / "albedo.png", (1.0, 0.0, 0.0, 1.0))),
@@ -219,13 +169,6 @@ try:
         assert old_image.pixels[0] > 0.9 and old_image.pixels[1] < 0.01
         assert new_image.pixels[1] > 0.9 and new_image.pixels[0] < 0.01
         assert old_image.packed_file is not None and new_image.packed_file is not None
-        from remi.blender.texture_layers import _load_image as layer_image, _load_normal_image
-        old_layer = layer_image("Packed view rebake", old_png, pack=True)
-        new_layer = layer_image("Packed view rebake", new_png, pack=True)
-        assert old_layer is not new_layer and new_layer.pixels[1] > 0.9
-        old_normal = _load_normal_image("Packed normal rebake", old_png, pack=True)
-        new_normal = _load_normal_image("Packed normal rebake", new_png, pack=True)
-        assert old_normal is not new_normal and new_normal.pixels[1] > 0.9
         (directory / "report.json").write_text("{}", encoding="utf-8")
         material = import_projection_result(
             mesh, paths, source_label_value=splat.name, pack_images=False
@@ -234,8 +177,7 @@ try:
         assert projection_preview(mesh) == "TEXTURE"
         assert mesh.data.materials[0] == material
         assert mesh["remi_texture_albedo"] == paths["albedo"]
-        assert bpy.ops.remi.texture_preview.poll()
-        assert bpy.ops.remi.texture_preview(mode="CONFIDENCE") == {"FINISHED"}
+        apply_projection_material(mesh, "CONFIDENCE")
         assert projection_preview(mesh) == "CONFIDENCE"
         assert mesh.data.materials[0].name.endswith("projected confidence")
         apply_projection_material(mesh, "TEXTURE")
@@ -272,18 +214,14 @@ try:
         assert normal_node.image == baked_image
         assert mesh["remi_texture_normal_mode"] == "EXISTING"
 
-        # Import two whole-mesh packed bakes through the full material/layer path.
+        # Import two whole-mesh packed bakes through the Board material path.
         # Both color and normal must move to the new datablocks on the second run.
         first_paths = dict(paths, albedo=str(old_png), normal=str(old_png))
         second_paths = dict(paths, albedo=str(new_png), normal=str(new_png))
         import_projection_result(mesh, first_paths, pack_images=True)
-        sync_base_layer(mesh)
-        rebuild_layer_material(mesh)
         first_color = bpy.data.images[mesh["remi_texture_albedo_image"]]
         first_normal = bpy.data.images[mesh["remi_texture_normal_image"]]
         import_projection_result(mesh, second_paths, pack_images=True)
-        sync_base_layer(mesh)
-        rebuild_layer_material(mesh)
         second_color = bpy.data.images[mesh["remi_texture_albedo_image"]]
         second_normal = bpy.data.images[mesh["remi_texture_normal_image"]]
         assert second_color is not first_color and second_normal is not first_normal
@@ -293,194 +231,7 @@ try:
         assert second_color in material_images and second_normal in material_images
         assert first_color not in material_images and first_normal not in material_images
 
-        # A 3D projection becomes the bottom/base layer, and view layers can be
-        # added, hidden, and deleted without rebuilding pixels.
-        base = sync_base_layer(mesh)
-        assert base is not None and base.kind == "BASE"
-        rebuild_layer_material(mesh)
-        assert len(mesh.remi_texture_layers) == 1
-        assert mesh.data.materials[0].name.endswith("layered")
-        assert any(node.type == "NORMAL_MAP" for node in mesh.data.materials[0].node_tree.nodes)
-
-        view_png = make_png(directory / "view_layer.png", (0.1, 0.8, 0.2, 0.5))
-        view_layer = add_layer(
-            mesh,
-            "View",
-            view_png,
-            kind="VIEW",
-            alpha_mode="IMAGE",
-            pack=True,
-        )
-        assert len(mesh.remi_texture_layers) == 2
-        layered = mesh.data.materials[0]
-        assert any(node.type == "MIX_RGB" for node in layered.node_tree.nodes)
-        assert any(node.name.startswith("remi_layer_") and node.type == "TEX_IMAGE"
-                   for node in layered.node_tree.nodes)
-        assert mesh.remi_texture_layers[0].kind == "BASE"
-
-        # Direct property toggles call the rebuild callback.
-        def layer_texture_count():
-            return sum(
-                1
-                for node in mesh.data.materials[0].node_tree.nodes
-                if node.name.startswith("remi_layer_") and node.type == "TEX_IMAGE"
-            )
-
-        assert layer_texture_count() == 2
-        view_layer.visible = False
-        assert layer_texture_count() == 1
-        view_layer.visible = True
-        assert layer_texture_count() == 2
-        view_layer.opacity = 0.25
-        assert mesh.data.materials[0].name.endswith("layered")
-
-        assert bpy.ops.remi.delete_texture_layer.poll()
-        view_index = next(
-            index for index, layer in enumerate(mesh.remi_texture_layers) if layer.kind == "VIEW"
-        )
-        assert bpy.ops.remi.delete_texture_layer(index=view_index) == {"FINISHED"}
-        assert len(mesh.remi_texture_layers) == 1
-        assert delete_layer(mesh, 0)
-        assert len(mesh.remi_texture_layers) == 0
-        assert hasattr(bpy.ops.remi, "project_view")
-
-        layout = Layout()
-        draw_texture(layout, bpy.context)
-        names = operator_names(layout)
-        assert "remi.texture_preview" in names
-        assert any(entry[0] == "remi.texture_preview" and getattr(entry[2], "mode", None) == "CONFIDENCE"
-                   for entry in layout.operators)
-
-        # Client validation must fail before spawning a process.
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start(
-                    python=sys.executable,
-                    archive=directory / "missing.npz",
-                    mesh=exchange,
-                    output=directory,
-                )
-            except ValueError as exc:
-                assert "Gaussian archive not found" in str(exc)
-            else:
-                raise AssertionError("missing archive accepted")
-            spawn.assert_not_called()
-
-        for options in ({"method": "unknown"}, {"ray_distance": float("nan")},
-                        {"surface_density": 0.0}, {"ray_steps": 1},
-                        {"match_distance": float("nan")}, {"layer_width": 0}, {"local_normal_mode": "bad"}):
-            with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-                try:
-                    ProjectionJob.start(python=sys.executable, archive=splat_archive, mesh=exchange,
-                                        output=directory, **options)
-                except ValueError:
-                    pass
-                else:
-                    raise AssertionError(f"Invalid octree options accepted: {options}")
-                spawn.assert_not_called()
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start(
-                    python=sys.executable,
-                    archive=splat_archive,
-                    mesh=directory / "missing.npz",
-                    output=directory,
-                )
-            except ValueError as exc:
-                assert "Mesh archive not found" in str(exc)
-            else:
-                raise AssertionError("missing mesh accepted")
-            spawn.assert_not_called()
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start(
-                    python=directory / "missing-python.exe",
-                    archive=splat_archive,
-                    mesh=exchange,
-                    output=directory,
-                )
-            except ValueError as exc:
-                assert "Python" in str(exc)
-            else:
-                raise AssertionError("missing Python accepted")
-            spawn.assert_not_called()
-
-        identity = [[1.0 if row == column else 0.0 for column in range(4)] for row in range(4)]
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start_view(
-                    python=sys.executable,
-                    mesh=exchange,
-                    view_image=directory / "missing-view.png",
-                    view_background=view_png,
-                    view_matrix=identity,
-                    projection_matrix=identity,
-                    output=directory,
-                )
-            except ValueError as exc:
-                assert "View image not found" in str(exc)
-            else:
-                raise AssertionError("missing view image accepted")
-            spawn.assert_not_called()
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start_view(
-                    python=directory / "missing-python.exe",
-                    mesh=exchange,
-                    view_image=view_png,
-                    view_background=view_png,
-                    view_matrix=identity,
-                    projection_matrix=identity,
-                    output=directory,
-                )
-            except ValueError as exc:
-                assert "Python" in str(exc)
-            else:
-                raise AssertionError("missing view Python accepted")
-            spawn.assert_not_called()
-        with mock.patch("remi.integrations.splat_project.client.subprocess.Popen") as spawn:
-            try:
-                ProjectionJob.start_view(
-                    python=sys.executable,
-                    mesh=exchange,
-                    view_image=view_png,
-                    view_background=view_png,
-                    view_matrix=identity,
-                    projection_matrix=identity,
-                    output=directory,
-                    view_mask=[[0.0, 0.0]],
-                )
-            except ValueError as exc:
-                assert "at least three" in str(exc)
-            else:
-                raise AssertionError("short view mask accepted")
-            spawn.assert_not_called()
-
-        # Loading another file stops an in-flight projector and cleans temp files.
-        temporary = directory / "temporary-mesh.npz"
-        temporary.write_bytes(b"ephemeral")
-        fake = mock.Mock()
-        texture_runtime.job = fake
-        texture_runtime.temp_paths = (temporary,)
-        _before_load(None)
-        fake.cancel.assert_called_once()
-        assert texture_runtime.job is None
-        assert not temporary.exists()
-
-        # The panel disables projection when no linked source is available.
-        mesh.pop("remi_splat_source", None)
-        mesh.pop("remi_mesh_source_object", None)
-        bpy.context.scene.remi_texture.source_object = None
-        layout = Layout()
-        draw_texture(layout, bpy.context)
-        project_operator = next(value for name, _kwargs, value in layout.operators if name == "remi.project_splats")
-        assert not project_operator.enabled
 finally:
-    bpy.context.window_manager.remi_session.active = False
-    bpy.context.window_manager.remi_generation.busy = False
-    bpy.context.window_manager.remi_generation.mesh_busy = False
-    bpy.context.window_manager.remi_texture.busy = False
     remi.unregister()
 assert not hasattr(bpy.types.Scene, "remi_texture")
-assert not hasattr(bpy.types.WindowManager, "remi_texture")
 print("REMI_TEXTURE_PROJECTION_REGRESSION_OK")

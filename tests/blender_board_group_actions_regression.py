@@ -139,6 +139,44 @@ again = canvas.export_assets([board.catalog.assets["mesh1"], board.catalog.asset
                              export_dir)
 assert [path.name for path in again] == ["mesh1-2.glb", "mesh2-2.glb"]
 
+# File browsers must start outside the board cache, even before the first save.
+picker = SimpleNamespace(window_manager=SimpleNamespace(fileselect_add=mock.Mock()))
+single = SimpleNamespace(asset_id="mesh1", filepath="")
+assert canvas.REMI_BOARD_OT_export.invoke(single, picker, None) == {"RUNNING_MODAL"}
+assert Path(single.filepath).is_absolute() and Path(single.filepath).parent.is_dir()
+assert Path(single.filepath).parent != mesh1_artifact.parent
+
+canvas.BOARD = None
+project = temporary / "saved project"
+project.mkdir()
+bpy.ops.wm.save_as_mainfile(filepath=str(project / "board.blend"))
+canvas.BOARD = board
+board.selected = {"mesh1", "mesh2"}
+assert canvas.REMI_BOARD_OT_export.invoke(single, picker, None) == {"RUNNING_MODAL"}
+assert Path(single.filepath) == project / "mesh1.glb"
+
+# The file and folder pickers share a destination. Blender's // always refers
+# to the project, even after exporting elsewhere.
+assert bpy.ops.remi_board.export_asset(asset_id="mesh1", filepath="//out/renamed") == {"FINISHED"}
+assert (project / "out" / "renamed.glb").read_bytes() == b"mesh1"
+group = SimpleNamespace(assets=lambda: toolbar.chosen_assets(board))
+assert canvas.REMI_BOARD_OT_export_group.invoke(group, picker, None) == {"RUNNING_MODAL"}
+assert Path(group.directory).samefile(project / "out")
+assert bpy.ops.remi_board.export_group(directory="//batch") == {"FINISHED"}
+assert (project / "batch" / "mesh1.glb").read_bytes() == b"mesh1"
+assert (project / "batch" / "mesh2.glb").read_bytes() == b"mesh2"
+assert canvas.REMI_BOARD_OT_export.invoke(single, picker, None) == {"RUNNING_MODAL"}
+assert Path(single.filepath) == project.resolve() / "batch" / "mesh1-2.glb"
+
+# A packaged card can have a different file type and a project-relative source.
+package = project / "package.zip"
+package.write_bytes(b"packaged mesh")
+board.catalog.assets["mesh1"].package_artifact = "//package.zip"
+assert bpy.ops.remi_board.export_asset(asset_id="mesh1", filepath="pack") == {"FINISHED"}
+assert (project / "batch" / "pack.zip").read_bytes() == package.read_bytes()
+assert bpy.ops.remi_board.export_group(directory="//packages") == {"FINISHED"}
+assert (project / "packages" / "package.zip").read_bytes() == package.read_bytes()
+
 canvas.BOARD = None
 remi.unregister()
 shutil.rmtree(temporary, ignore_errors=True)

@@ -23,7 +23,6 @@ from remi.features.board.assets import Asset, Catalog
 from remi.features.board.jobs import LocalBlenderJob, Runner
 from remi.features.board.splat_preview import camera_frame
 from remi.features.board import native_assets
-from remi.features.generation.settings import default_python
 
 
 def wait(job):
@@ -93,7 +92,7 @@ try:
         mesh.state, mesh.artifact = "READY", str(ply)
         document = {"version": 1, "name": "Board Full Flow", "actions": ["REMESH", "DECIMATE", "UV", "BAKE_ALL"],
                     "settings": {"bake_texture_size": 256, "decimation_passes": 1, "target_percentage": 0.5,
-                                 "decimation_with_texture": False, "voxel_size": 0.08, "bake_half_scale": False}}
+                                 "decimation_with_texture": False, "voxel_size": 0.08}}
         result = catalog.derive(mesh.id, "MESH", "FLOW", {"flow": document, "output": str(temporary)})
         before = [(obj.name, obj.matrix_world.copy(), obj.select_get()) for obj in bpy.context.scene.objects]
         active = bpy.context.active_object
@@ -168,14 +167,18 @@ try:
         textured_parent.native_artifact = uv_result.native_artifact
         textured_parent.links["texture_source"] = splat.id
         textured = catalog.derive(textured_parent.id, "MESH", "TEXTURE", {
-            "python": default_python(),
             "output": str(temporary), "gaussian_source": str(gaussian_archive),
-            "texture": {"texture_size": 512, "match_distance": 0.05,
+            "texture": {"texture_size": 1024, "match_distance": 0.05,
                         "layer_width": 0.02, "normal_smoothing": 2}}, "Textured Mesh")
         runner.start(bpy.context, catalog, textured)
         wait(runner.job)
         runner.tick(bpy.context, catalog)
         assert textured.state == "READY", textured.status
+        directory = Path(textured.directory)
+        report = json.loads((directory / "report.json").read_text())
+        assert report["backend"] == "remi-splat-texture" and report["hits"] > 0
+        assert "python" not in json.loads((directory / "request.json").read_text())
+        assert not (directory / "texture_mesh.npz").exists()
         assert Path(textured.artifact).suffix == ".glb" and Path(textured.preview).is_file()
         textured_native = native_assets.read(bpy.context, textured.native_artifact)[0]
         assert len(textured_native.data.vertices) == 4 and len(textured_native.data.polygons) == 1

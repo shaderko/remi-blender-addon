@@ -30,6 +30,7 @@ def make_board(*, zoom=0.8, pan=(120.0, 620.0)):
         order=[],
         selected=set(),
         pending=[],
+        motion=canvas.motion.Motion(),
         region=REGION,
         zoom=zoom,
         pan=list(pan),
@@ -65,6 +66,7 @@ old_rect = board.card_rect("old")
 key = board.add_pending_card()
 assert key == "pending:0"
 assert key in board.positions and key in board.order
+assert key in board.motion.arrivals
 assert_visible(board, key)
 assert not overlaps(old_rect, board.card_rect(key))
 

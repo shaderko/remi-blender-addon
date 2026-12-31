@@ -9,9 +9,8 @@ import { pathToFileURL } from "node:url";
 const backend = resolve(process.argv[2], "apps/backend");
 const require = createRequire(resolve(backend, "package.json"));
 const load = (name: string) => import(pathToFileURL(require.resolve(name)).href);
-const { betterAuth } = await load("better-auth");
 const { memoryAdapter } = await load("better-auth/adapters/memory");
-const { createCliAuthPlugins } = await import(pathToFileURL(resolve(backend, "lib/cli-auth.ts")).href);
+const { createRemiAuth } = await import(pathToFileURL(resolve(backend, "features/auth/auth.ts")).href);
 const { createCloudApiRoutes } = await import(pathToFileURL(resolve(backend, "features/cloud-api/routes.ts")).href);
 
 let auth: any;
@@ -38,12 +37,11 @@ const server = createServer(async (incoming, outgoing) => {
 await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address() as { port: number };
 const base = `http://127.0.0.1:${address.port}`;
-auth = betterAuth({
+auth = createRemiAuth({
   baseURL: base,
   secret: "test-only-remi-blender-interop-secret-not-production",
   database: memoryAdapter({ user: [], account: [], session: [], verification: [], deviceCode: [] }),
   emailAndPassword: { enabled: true },
-  plugins: createCliAuthPlugins(`${base}/auth/device`),
   rateLimit: { enabled: false },
 });
 console.log(`REMI_AUTH_FIXTURE ${base}`);

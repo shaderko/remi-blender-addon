@@ -1,13 +1,6 @@
-"""Remi UV public API."""
+"""Blender interface to the standalone remi-uv module."""
 
-from .blender_bridge import UVResult, ensure_remi_uv
-from .settings import PROFILE_ITEMS, PROFILES, UVProfile, get_profile
+from .blender_bridge import UVResult, ensure_remi_uv, validate_existing_uv
+from .settings import PROFILE_ITEMS
 
-__all__ = (
-    "PROFILE_ITEMS",
-    "PROFILES",
-    "UVProfile",
-    "UVResult",
-    "ensure_remi_uv",
-    "get_profile",
-)
+__all__ = ("PROFILE_ITEMS", "UVResult", "ensure_remi_uv", "validate_existing_uv")

@@ -27,8 +27,9 @@ class LocalBlenderJob:
         directory = Path(output) / ("board_" + uuid.uuid4().hex)
         directory.mkdir(parents=True)
         request = dict(request)
-        spec = importlib.util.find_spec("pymeshlab")
-        request["dependency_paths"] = [str(Path(spec.origin).parent.parent)] if spec and spec.origin else []
+        if request.get("flow", {}).get("settings", {}).get("hole_repair_method") == "ALPHA_WRAP":
+            spec = importlib.util.find_spec("pymeshlab")
+            request["dependency_paths"] = [str(Path(spec.origin).parent.parent)] if spec and spec.origin else []
         request_path = directory / "request.json"
         request_path.write_text(json.dumps(request, allow_nan=False), encoding="utf-8")
         log = (directory / "worker.log").open("wb")
@@ -74,7 +75,13 @@ class LocalBlenderJob:
 def busy_elsewhere(context):
     wm = context.window_manager
     return (wm.remi_generation.busy or wm.remi_generation.mesh_busy or wm.remi_image.busy
-            or wm.remi_texture.busy or wm.remi_session.active)
+            or wm.remi_session.active)
+
+
+def cloud_job(asset):
+    """Accepted Cloud jobs get their state from the project subscription."""
+    marker = asset.settings.get("cloud")
+    return isinstance(marker, dict) and bool(marker.get("job"))
 
 
 class Runner:
@@ -85,6 +92,8 @@ class Runner:
         self.preview_id = ""
 
     def start(self, context, catalog, asset):
+        if cloud_job(asset):
+            return
         parent = catalog.assets[asset.parent]
         mesh_input = asset.settings.get("mesh_artifact", parent.mesh_source())
         if not Path(mesh_input).is_file():
@@ -96,7 +105,17 @@ class Runner:
             shutdown_iris_server()
             from ..cloud.generation import start_3d
             if options.get("backend", "LOCAL") == "API":
-                self.job = start_3d(context, image=parent.artifact, output=options["output"], options=options)
+                from ..cloud.board_sync import current, marker, scope
+                metadata = marker(parent)
+                cloud_source = None
+                if metadata.get("scope"):
+                    workspace = current(context)
+                    if not workspace or metadata["scope"] != scope(workspace):
+                        raise RuntimeError("Return to the image's original Cloud project before generating.")
+                    if parent.kind == "IMAGE" and metadata.get("file_id") and metadata.get("sha256"):
+                        cloud_source = {key:metadata[key] for key in ("scope", "file_id", "sha256")}
+                self.job = start_3d(context, image=parent.artifact, output=options["output"],
+                                    options=options, cloud_source=cloud_source)
             else:
                 self.job = GenerationJob.start(python=options["python"], models=options["models"],
                     image=parent.artifact, output=options["output"], gaussians=options["gaussians"], seed=options["seed"],
@@ -122,14 +141,14 @@ class Runner:
                     raise ValueError("The linked mesh texture source is missing")
                 self.job = LocalBlenderJob.start(output=options["output"], request={
                     "operation": "MESH_BAKE", "input": mesh_input,
-                    "bake_source": source_mesh,
+                    "bake_source": source_mesh, "texture": options["texture"],
                     "texture_size": int(options["texture"]["texture_size"]),
                     "yaw": asset.yaw, "elevation": asset.elevation})
             else:
                 if not Path(options["gaussian_source"]).is_file():
                     raise ValueError("The linked Gaussian texture source is missing")
                 self.job = LocalBlenderJob.start(output=options["output"], request={
-                    "operation": "TEXTURE", "input": mesh_input, "python": options["python"],
+                    "operation": "TEXTURE", "input": mesh_input,
                     "gaussian_source": options["gaussian_source"], "yaw": asset.yaw,
                     "elevation": asset.elevation, "texture": options["texture"]})
         else:
@@ -167,11 +186,10 @@ class Runner:
                 context.window_manager.remi_generation.progress = asset.progress
             completed=self.job.poll()
             if getattr(self.job,"backend",None)=="API":
-                from ...integrations.remi_cloud.client import runtime
-                value=runtime.workspace_status();job_id=getattr(self.job,"last",{}).get("job_id")
-                if job_id and value.get("user_id") and value.get("project_id"):
+                value = self.job.last
+                if value.get("job_id") and value.get("state") in {"job_running","job_ready","job_failed"}:
                     from ..cloud.board_sync import scope
-                    asset.settings["cloud"]={**asset.settings.get("cloud",{}),"scope":scope(value),"card_id":job_id,"job":True,"input":False}
+                    asset.settings["cloud"]={**asset.settings.get("cloud",{}),"scope":scope(value),"card_id":value["job_id"],"job":True,"input":False}
             if completed is not None:
                 try:
                     artifact = self.job.result()
@@ -195,7 +213,10 @@ class Runner:
                     self.job, self.asset_id = None, ""
                 changed = True
         if self.job is None and not busy_elsewhere(context):
-            queued = next((asset for asset in catalog.assets.values() if asset.state == "QUEUED" and asset.operation), None)
+            # A restored card retains its operation for lineage. A queued
+            # server snapshot must never turn it into another local request.
+            queued = next((asset for asset in catalog.assets.values()
+                           if asset.state == "QUEUED" and asset.operation and not cloud_job(asset)), None)
             if queued is not None:
                 try:
                     self.start(context, catalog, queued)

@@ -21,7 +21,7 @@ from remi.integrations.remi_cloud.sdk.workspace import WorkspaceClient
 from remi.integrations.codex_images.client import CodexSession
 from remi.features.board import canvas
 from remi.features.images import operators as images
-from remi.features.cloud import board_sync
+from remi.features.cloud import board_sync,projects
 base=os.environ['REMI_SYNC_TEST_API'];project=os.environ['REMI_SYNC_TEST_PROJECT']
 assert base.startswith('http://127.0.0.1:')
 root=Path(tempfile.mkdtemp(prefix='remi-codex-team-proof-'))
@@ -41,20 +41,22 @@ codex=CodexSession()
 def wait(predicate):
  deadline=time.monotonic()+20
  while time.monotonic()<deadline:
+  projects.tick(bpy.context)
   board_sync.tick(bpy.context)
   if predicate():return
   time.sleep(.03)
  raise AssertionError({'notice':board.cloud_sync.notice,'status':runtime.workspace_status().get('message')})
 try:
  wait(lambda:runtime.workspace_status().get('ready'))
- runtime.workspace_command('switch',base,project_id=project)
+ wm.remi_cloud.project=project
  wait(lambda:runtime.workspace_status().get('project_id')==project and board.cloud_sync.scope.endswith(project))
  im=bpy.data.images.new('Codex synthetic upstream',width=16,height=16);im.filepath_raw=str(root/'source.png');im.file_format='PNG';im.save();bpy.data.images.remove(im)
  # The reference comes from the other team member, then reaches the local
  # board over the production WebSocket/cache path before Codex receives it.
- web.attach('context-reference',web.upload(root/'source.png','context-upload')['id'],'Reference from browser')
- wait(lambda:any(board_sync.marker(a).get('card_id')=='context-reference' and a.artifact for a in board.catalog.assets.values()))
- reference=next(a for a in board.catalog.assets.values() if board_sync.marker(a).get('card_id')=='context-reference')
+ reference_key='context-'+str(time.time_ns())
+ web.attach(reference_key,web.upload(root/'source.png',reference_key)['id'],'Reference from browser')
+ wait(lambda:any(board_sync.marker(a).get('card_id')==reference_key and a.artifact for a in board.catalog.assets.values()))
+ reference=next(a for a in board.catalog.assets.values() if board_sync.marker(a).get('card_id')==reference_key)
  board.selected={reference.id}
  scene.remi_image.provider='CODEX';scene.remi_image.prompt='Use image 1 as the shape reference';scene.remi_image.count=1
  bpy.context.preferences.system.use_online_access=True
@@ -88,14 +90,14 @@ worker.main()
  marker=board_sync.marker(generated);remote=next(a for a in web.board()['inputs'] if a['id']==marker['card_id'])
  assert remote['file']['kind']=='image'
  assert generated.parent==reference.id
- wait(lambda:web.board()['cards'].get(marker['card_id'],{}).get('parent')=='context-reference')
+ wait(lambda:web.board()['cards'].get(marker['card_id'],{}).get('parent')==reference_key)
  assert Path(web.file(remote['file'])).read_bytes()==(root/'source.png').read_bytes()
  # Another member moves the card, which arrives over the normal WebSocket path.
  web.patch({marker['card_id']:{'x':347.25,'y':98.5}})
  wait(lambda:board.positions[generated.id]==board_sync.local_position({'x':347.25,'y':98.5}))
  assert {o.name for o in scene.objects}==scene_before
  web.remove(marker['card_id']);wait(lambda:generated.id not in board.catalog.assets)
- web.remove('context-reference');wait(lambda:reference.id not in board.catalog.assets)
+ web.remove(reference_key);wait(lambda:reference.id not in board.catalog.assets)
  print('CODEX_TEAM_ROUNDTRIP_OK: ordered context from member, edit request, linked result, generated PNG visible to another member, exact bytes, WebSocket move and deletion, untouched scene')
 finally:
  codex.shutdown();worker.close();owner.clear();member.clear();runtime.status=original_status;runtime.directory=None;canvas.BOARD=None;board.cleanup();remi.unregister()

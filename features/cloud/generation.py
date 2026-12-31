@@ -20,15 +20,22 @@ def is_api(context, operation=None):
     return getattr(context.scene.remi_generation, "backend", "LOCAL") == "API"
 
 
-def available(context, operation=None):
+def available(context, operation=None, *, resume=False):
     state = getattr(context.window_manager, "remi_cloud", None)
     value = runtime.status()
     if not state or not state.signed_in or value.get("signed_in") is not True or runtime.pending or runtime.following:
         return False
+    from . import projects
+    if projects.switching() or state.project == "LOCAL" or not value.get("user_id") or value.get("base_url") != state.base_url:
+        return False
     workspace=runtime.workspace_status()
-    if workspace and (workspace.get("project_id")!=getattr(state,"project","default") or
+    if workspace and (workspace.get("project_id")!=state.project or
+            workspace.get("base_url")!=state.base_url or workspace.get("user_id")!=value.get("user_id") or
             (workspace.get("catalog",{}).get("projects") and not workspace.get("ready"))):
         return False
+    if resume:
+        # Existing job receipts can still be followed when new work is disabled.
+        return True
     caps = value.get("capabilities", {})
     return bool(caps.get("enabled") and (operation is None or caps.get("operations", {}).get(operation)))
 
@@ -37,7 +44,7 @@ def validate_settings(context, operation, options=None):
     if not available(context, operation):
         raise CloudError("Sign in to Remi Cloud from the account menu, then retry Generate.")
     state = context.window_manager.remi_cloud
-    if state.request_path and state.request_path != runtime.completed_request:
+    if runtime.recovery_path(state.base_url, state.project):
         raise CloudError("Resume the previous API request from the account menu before generating again.")
     if operation == "generate":
         from ..generation.settings import execution_model
@@ -60,7 +67,7 @@ def validate_settings(context, operation, options=None):
 class ApiGenerationJob:
     """poll/status/result/cancel match existing local generation adapters."""
     backend = "API"
-    def __init__(self, context, *, operation, output, options, prompt=None, image=None, count=1, selection=None):
+    def __init__(self, context, *, operation, output, options, prompt=None, image=None, count=1, selection=None, cloud_source=None):
         state = validate_settings(context, operation, selection or options)
         if not output or not str(output).strip():
             raise CloudError("Choose an output folder in generation settings.")
@@ -68,6 +75,9 @@ class ApiGenerationJob:
         self.directory.mkdir(parents=True)
         self.operation, self.options = operation, dict(options)
         self.base_url, self.max_cost = state.base_url, state.max_cost_eur.strip() or "1.00"
+        self.cloud_source = cloud_source
+        self.user_id = runtime.status().get("user_id")
+        self.project_id = None if state.project == "default" else state.project
         self.prompt, self.image, self.count = prompt, image, count
         self.index = 0
         self.images = []
@@ -82,8 +92,8 @@ class ApiGenerationJob:
         if self.operation == "generate_image":
             options["seed"] = (options.get("seed", 0) + self.index) % 2147483648
         runtime.command("generate", self.base_url, operation=self.operation,
-            prompt=self.prompt, image=self.image, output=str(self.directory),
-            options=options, max_cost_eur=self.max_cost,project_id=(runtime.workspace_status().get("project_id") if runtime.workspace_status().get("project_id")!="default" else None))
+            prompt=self.prompt, image=self.image, output=str(self.directory), cloud_source=self.cloud_source,
+            options=options, max_cost_eur=self.max_cost, project_id=self.project_id, user_id=self.user_id)
         # The isolated SDK worker receives pushed events. Blender only reads
         # its local status file; no timer sends network status requests.
         runtime.following = False
@@ -166,12 +176,12 @@ class ApiGenerationJob:
             state.message = "Stopped waiting. The API job continues; resume it from the account menu."
 
 
-def start_3d(context, *, image, output, options=None):
+def start_3d(context, *, image, output, options=None, cloud_source=None):
     settings = context.scene.remi_generation
     source = dict(options or {})
     from ..generation.settings import execution_model
     selection = {"model": source.get("model", execution_model(settings))}
-    return ApiGenerationJob(context, operation="generate", image=image, output=output, selection=selection,
+    return ApiGenerationJob(context, operation="generate", image=image, output=output, selection=selection, cloud_source=cloud_source,
         options={"seed": source.get("seed", settings.seed), "gaussianCount": int(source.get("gaussians", settings.gaussians))})
 
 

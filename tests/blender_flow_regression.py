@@ -22,10 +22,11 @@ else:
 
 from remi.app import flow
 from remi.app.application import get_application
+from remi.features.board.editing import import_working_mesh
 from remi.workflow.automatic import AutomaticFlow
 from remi.workflow.presets import PresetStore, capture_settings, checked_settings
 from remi.workflow import session
-from remi.integrations import meshlab
+from remi.integrations import remesh
 
 
 def clean():
@@ -57,7 +58,7 @@ def document(actions=None):
     value = flow.selected_document(bpy.context)
     value['name'] = 'Regression Flow'
     value['settings'].update(voxel_size=.07, decimation_passes=2, target_percentage=.7,
-                             bake_texture_size=256, bake_half_scale=False)
+                             bake_texture_size=256)
     if actions is not None:
         value['actions'] = actions
     return value
@@ -76,8 +77,11 @@ def test_default_and_presets(directory):
     settings.voxel_size = .08
     default = flow.selected_document(bpy.context)
     assert default['actions'] == ['REMESH', 'DECIMATE', 'UV', 'BAKE_ALL']
-    assert default['settings']['remesh_backend'] == 'VOXEL'
+    assert default['settings']['remesh_backend'] == 'NATIVE'
     assert default['settings']['bake_recalc_normals'] is False
+    legacy = dict(default['settings'], bake_half_scale=True, use_baking=False)
+    assert checked_settings(settings, legacy) == default['settings']
+    assert not {'bake_half_scale', 'use_baking'} & default['settings'].keys()
     assert abs(default['settings']['voxel_size'] - .01) < 1e-6
     assert abs(settings.voxel_size - .08) < 1e-6, 'reading the default modified current settings'
     assert bpy.ops.remi.edit_flow_preset() == {'FINISHED'}
@@ -140,18 +144,55 @@ def test_preflight_is_before_changes():
     original_mesh = obj.data
     previous = capture_settings(bpy.context.scene.remi_settings)
     value = document()
-    with patch.object(meshlab, 'ensure_pymeshlab', return_value=False):
+    with patch.object(remesh, 'engine', side_effect=RuntimeError('Missing native remesher')):
         try:
             run_controller(value)
-            raise AssertionError('Missing MeshLab passed preflight')
+            raise AssertionError('Missing native module passed preflight')
         except RuntimeError as exc:
-            assert 'PyMeshLab' in str(exc)
+            assert 'native remesher' in str(exc)
     assert not session.runtime.state(bpy.context).active
     assert session.runtime.disk is None
     assert bpy.context.object == obj and obj.data == original_mesh
     assert len(bpy.context.scene.objects) == 1
     assert capture_settings(bpy.context.scene.remi_settings) == previous
     print('PASS missing dependency blocks before session creation or mesh edits')
+
+
+def test_split_triangle_connectivity(directory):
+    clean()
+    mesh = bpy.data.meshes.new("Split triangles")
+    mesh.from_pydata(
+        [(0, 0, 0), (1, 0, 0), (1, 1, 0),
+         (0.00004, 0, 0), (1, 1, 0), (0, 1, 0)],
+        [], [(0, 1, 2), (3, 4, 5)],
+    )
+    obj = bpy.data.objects.new("Split triangles", mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    uvs = mesh.uv_layers.new()
+    original_uvs = [(0.05, 0.1), (0.4, 0.1), (0.4, 0.4), (0.6, 0.6), (0.9, 0.9), (0.6, 0.9)]
+    for corner, uv in zip(uvs.uv, original_uvs):
+        corner.vector = uv
+
+    artifact = str(Path(directory) / "split.glb")
+    assert bpy.ops.export_scene.gltf(filepath=artifact, export_format="GLB", use_selection=True) == {"FINISHED"}
+    imported, = import_working_mesh(bpy.context, artifact)
+    assert len(imported.data.vertices) == 4 and len(imported.data.polygons) == 2
+    recovered_uvs = [tuple(round(x, 4) for x in corner.vector) for corner in imported.data.uv_layers.active.uv]
+    assert sorted(recovered_uvs) == sorted(original_uvs), recovered_uvs
+    bpy.data.objects.remove(imported, do_unlink=True)
+
+    bpy.context.view_layer.objects.active = obj
+    runner = run_controller(document(["UV"]))
+    assert runner.tick(bpy.context) == "RUNNING"
+    assert runner.tick(bpy.context) == "RUNNING"
+    result = session.runtime.object(bpy.context)
+    assert len(result.data.vertices) == 4 and len(result.data.polygons) == 2
+    assert len(result.data.edges) == 5
+    restored = session.runtime.cancel(bpy.context)
+    assert len(restored.data.vertices) == 6 and len(restored.data.polygons) == 2
+    print("PASS GLB and Flow reconnect split triangles, preserve corner UVs and restore the source")
 
 
 def test_stop_and_failure_recovery():
@@ -227,7 +268,12 @@ def test_entry_ui_and_manual_handoff():
     draw_source(layout,bpy.context)
     assert ('operator','remi.start_session') in layout.events
     assert ('operator','remi.run_full_flow') in layout.events
-    assert ('label','1. Voxel Remesh') in layout.events
+    assert ('label','1. Remi Voxel') in layout.events
+    assert ('label','2. Adaptive Decimation') in layout.events
+    from remi.features.board.settings_sections import settings_items
+    labels = [item.label for item in settings_items(bpy.context, "flow")]
+    assert "1. Remi Voxel" in labels and "2. Adaptive Decimation" in labels
+    assert any("Remi adaptive reduction" in item.label for item in settings_items(bpy.context, "lods"))
     bpy.ops.remi.edit_flow_preset()
     layout=Layout()
     draw_source(layout,bpy.context)
@@ -270,9 +316,6 @@ def test_both_registered_entry_operators():
 
 
 def test_actual_full_flow():
-    if not meshlab.ensure_pymeshlab():
-        print('SKIP source full-flow run: bundled wheel is exercised after extension installation')
-        return
     obj = source()
     original_faces = len(obj.data.polygons)
     original_color = tuple(obj.data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value)
@@ -296,8 +339,7 @@ def test_actual_full_flow():
         image = bpy.data.images.get('AutomaticSource_'+suffix)
         assert image is not None and image.size[:] == (256,256), suffix
         assert image.has_data, suffix
-    # Albedo must come from the ORIGINAL checkpoint, whose material was lost
-    # by untextured MeshLab decimation. Check actual baked pixels, not just files.
+    # Check actual baked pixels against the original checkpoint material.
     import numpy as np
     image = bpy.data.images['AutomaticSource_diffuse']
     pixels = np.empty(len(image.pixels),dtype=np.float32)
@@ -306,7 +348,7 @@ def test_actual_full_flow():
     assert np.max(colors[:,0]) > .4
     assert np.count_nonzero(colors[:,0] > colors[:,1]*2) > 100
     assert original_color[0] > original_color[1]*2
-    print('PASS real voxel → MeshLab → UV → all-map bake with original-source pixels')
+    print('PASS native voxel → adaptive reduction → UV → all-map bake with original-source pixels')
 
 
 def main():
@@ -316,6 +358,7 @@ def main():
             flow._store_override = PresetStore(directory)
             test_default_and_presets(directory)
             test_preflight_is_before_changes()
+            test_split_triangle_connectivity(directory)
             test_stop_and_failure_recovery()
             test_entry_ui_and_manual_handoff()
             test_both_registered_entry_operators()

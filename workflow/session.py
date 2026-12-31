@@ -220,7 +220,7 @@ class RemiSessionRuntime:
         self.pending_command = ""
         return command
 
-    def execute_action(self, context, registered: RegisteredAction, *, payload=None):
+    def execute_action(self, context, registered: RegisteredAction, *, payload=None, weld_input=False):
         """Run one injected action inside the session-owned checkpoint transaction."""
         started = time.perf_counter()
         state = self.state(context)
@@ -235,6 +235,9 @@ class RemiSessionRuntime:
             self._prepare_step(context, action.name)
             current = self.object(context)
             working_copy = self._create_working_copy(context, current, action.name)
+            if weld_input:
+                from ..blender.mesh_objects import weld_flow_mesh
+                weld_flow_mesh(working_copy, context.scene)
             if action.requires_source_checkpoint:
                 state.status = f"Loading the source checkpoint for {action.name.lower()}…"
                 source_checkpoint, dependencies_before = self.load_source_temporary(context)

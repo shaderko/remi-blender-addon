@@ -190,10 +190,6 @@ def state_of(context, entry):
 # --------------------------------------------------------------------------
 
 
-def workspace_tabs(layout, context):
-    sys.modules["remi.app.ui.workspace"].draw_workspace_tabs(layout, context)
-
-
 def prompt_block(layout, context):
     settings = image_settings(context)
     state = image_state(context)
@@ -406,7 +402,6 @@ class GEN_MT_Cell(Menu):
             mesh = mesh_for(splat)
             if mesh is not None:
                 layout.operator("remi.select_workspace", text="Optimize", icon="MOD_DECIM").workspace = "OPTIMIZE"
-                layout.operator("remi.select_workspace", text="Texture", icon="TEXTURE").workspace = "TEXTURE"
         layout.separator()
         layout.operator("gen.open_full", text="Open Full Size", icon="ZOOM_IN").path = path
         layout.operator("remi.regenerate_image", text="Load Settings", icon="FILE_REFRESH").path = path
@@ -421,7 +416,6 @@ class GEN_MT_Cell(Menu):
 
 
 def common_top(layout, context):
-    workspace_tabs(layout, context)
     prompt_block(layout, context)
     warnings(layout, context)
 

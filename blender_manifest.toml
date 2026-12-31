@@ -46,6 +46,6 @@ paths_exclude_pattern = [
   "/models/",
   "/generations/",
   "/weppy-project-sync/",
+  "/integrations/splat_project/",
   "/features/retopology/instant_meshes/native/",
-  "/features/uv/engine/native/",
 ]

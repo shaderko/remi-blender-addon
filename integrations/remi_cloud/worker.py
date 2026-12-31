@@ -27,7 +27,7 @@ def main(directory):
     session = None
     root = Path(directory)
     request_id = 0
-    request_path = None
+    work = None
     caps = None
     workspace = None
     vault = None
@@ -59,15 +59,25 @@ def main(directory):
     def publish(value):
         # This file may contain public profile/code metadata, never a bearer,
         # secret device_code, raw HTTP body or exception traceback.
-        value = {**({"signed_in":True,**session.profile} if session is not None and session.profile else {"signed_in":False}),
-                 **({"request_path":request_path} if request_path else {}),
-                 **({"capabilities":caps} if caps else {}),**value,"request_id":request_id}
-        allowed = {key:value[key] for key in ("request_id","state","message","user_code","verification_url","email","user_id","capabilities","signed_in","request_path","operation","job_id","progress","billing","output_path","error_code","retryable") if key in value}
+        profile = session.profile if session is not None else None
+        account = {"signed_in":False}
+        if profile:
+            account = {"signed_in":True, **profile, "base_url":session.base_url,
+                       "project_id":session.project_id or "default"}
+            if work is not None and work.intent["user_id"] == profile["user_id"]:
+                # A workspace switch must never relabel an in-flight request.
+                account["project_id"] = work.intent.get("project_id") or "default"
+                account["request_path"] = str(work.path)
+        if work is not None and "request_path" not in account:
+            value = {"state":"error","message":"Sign in to the original Cloud account to resume."}
+        value = {**account, **({"capabilities":caps} if profile and caps else {}),**value,"request_id":request_id}
+        allowed = {key:value[key] for key in ("request_id","state","message","user_code","verification_url","email","user_id","base_url","project_id","capabilities","signed_in","request_path","operation","job_id","progress","billing","output_path","error_code","retryable") if key in value}
         write_json(root/'status.json',allowed)
     try:
         publish({"state":"signed_out","message":"Sign in to Remi Cloud."})
         for line in sys.stdin:
             if stopping: break
+            work = None
             try:
                 if len(line)>16384: raise CloudError("Cloud command exceeds its limit.")
                 command = json.loads(line)
@@ -133,7 +143,9 @@ def main(directory):
                 elif action in ("generate","resume"):
                     if session is None or session.base_url != command["base_url"]:
                         raise CloudError("Sign in to the original Remi Cloud server first.")
-                    session.status()
+                    profile = session.status()
+                    if command.get("user_id", profile["user_id"]) != profile["user_id"]:
+                        raise CloudError("Your Cloud account changed. Refresh before generating or resuming.")
                     wanted=command.get("project_id")
                     if wanted!=session.project_id:raise CloudError("Choose the original project and wait for its board to connect before generating or resuming.",code="project_changed")
                     if action == "generate":
@@ -141,11 +153,18 @@ def main(directory):
                         operation=command.get("operation")
                         if not caps["enabled"] or not caps["operations"].get(operation,False):
                             raise CloudError("Cloud generation is not enabled on this server. No new work was submitted.")
-                        work=CloudRequest.create(session,command.get("output"),operation,
+                        source = command.get("cloud_source")
+                        if source is not None:
+                            expected = f"{session.base_url}|{profile['user_id']}|{wanted or 'default'}"
+                            if not isinstance(source, dict) or source.get("scope") != expected:
+                                raise CloudError("The selected image belongs to another account or project.")
+                        work=CloudRequest.create(session,command.get("output"),operation,cloud_source=source,
                             prompt=command.get("prompt"),image=command.get("image"),options=command.get("options"),max_cost_eur=command.get("max_cost_eur",""))
                     else:
                         work=CloudRequest(command["request_path"],session)
-                    request_path=str(work.path)
+                    if work.intent.get("project_id") != wanted:
+                        work = None
+                        raise CloudError("The selected Cloud project changed. No work was submitted.", code="project_changed")
                     publish({"state":"working","message":"Checking the saved Cloud request."})
                     if not (work.directory/"job.json").exists():
                         result=work.submit()

@@ -33,10 +33,11 @@ finally:
 obj = adapter.import_reconstructed_mesh(bpy.context, mesh, source_object=splat,
                                         report=job.directory / "report.json")
 before = len(obj.data.polygons)
+source_colors = [attribute.name for attribute in obj.data.color_attributes]
 bpy.context.scene.remi_flow.preset = "RECONSTRUCTED"
 assert bpy.ops.remi.run_full_flow() == {"FINISHED"}
 after = len(bpy.context.active_object.data.polygons)
 assert 0 < after < before, (before, after)
-assert not bpy.context.active_object.data.color_attributes
+assert [attribute.name for attribute in bpy.context.active_object.data.color_attributes] == source_colors
 assert len(bpy.context.active_object.data.materials) >= 1
 print("INSTALLED MESH OPTIMIZE OK", before, "->", after, flush=True)

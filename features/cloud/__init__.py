@@ -81,8 +81,11 @@ def tick_connection():
     state.verification_url = value.get("verification_url","")
     caps=value.get("capabilities",{})
     state.generation_enabled=bool(caps.get("enabled") and caps.get("operations",{}).get(state.operation))
-    if "request_path" in value: state.request_path=value["request_path"]
-    if "job_id" in value: state.job_id=value["job_id"]
+    if state.signed_in:
+        projects.tick(bpy.context)
+    value = runtime.generation_status(state.base_url, state.project, value)
+    state.request_path=value.get("request_path","")
+    state.job_id=value.get("job_id","")
     state.output_path=value.get("output_path","")
     state.result_operation=value.get("operation","")
     state.progress=value.get("progress",0)
@@ -93,8 +96,6 @@ def tick_connection():
         whole,fraction=divmod(int(billing["actual_cost_micros"]),1000000)
         amount=f"{whole}.{fraction:06d}".rstrip("0").rstrip(".")
         state.billing_message="Final usage cost: EUR "+amount
-    if state.signed_in:
-        projects.tick(bpy.context)
     board_sync.tick(bpy.context)
     if bpy.context.screen:
         for area in bpy.context.screen.areas:
@@ -222,7 +223,7 @@ class Remi_PT_Cloud(Panel):
         Remi_PT_Cloud.draw_account(self,context)
         state = context.window_manager.remi_cloud
         generation_active = context.window_manager.remi_generation.busy or context.window_manager.remi_image.busy
-        if not generation_active and state.request_path and state.request_path != runtime.completed_request:
+        if not generation_active and state.signed_in and runtime.recovery_path(state.base_url, state.project):
             self.layout.operator("remi.cloud_resume", text="Resume Generation", icon="FILE_REFRESH")
 
 
@@ -272,7 +273,7 @@ def reset_connection():
     for manager in managers:
         state=getattr(manager,"remi_cloud",None)
         if state is None: continue
-        for name in ("busy","signed_in","email","user_code","verification_url","output_path","result_operation","job_id","billing_message","progress","generation_enabled","message","project"):
+        for name in ("busy","signed_in","email","user_code","verification_url","request_path","output_path","result_operation","job_id","billing_message","progress","generation_enabled","message","project"):
             state.property_unset(name)
     return True
 

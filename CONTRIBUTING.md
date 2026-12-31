@@ -17,8 +17,9 @@ workflow action.
 | Candidate-building use case | `features/<feature>/service.py` |
 | Standalone Blender operator adapter | `features/<feature>/operators.py` |
 | Repair algorithm | `features/repair/{boundary,manual,alpha_wrap,volume,guided}.py` |
+| Native remeshing and decimation | [remi-remesh](https://github.com/shaderko/remi-remesh) and `features/remesh/native_bridge.py` |
 | SDF Geometry Nodes mechanism | `features/remesh/geometry_nodes.py` |
-| Bake images, materials, or Cycles execution | `features/bake/engine.py` |
+| Mesh baking | [remi-bake](https://github.com/shaderko/remi-bake) and `features/bake/native_bridge.py` |
 | Back, Redo, Reset, checkpoint promotion | `workflow/history.py` |
 | Automatic plan execution and preset persistence | `workflow/automatic.py`, `workflow/presets.py` |
 | Default flow recipe, preset editor, automatic run operator | `app/flow.py` |
@@ -31,7 +32,7 @@ workflow action.
 | Generic panel shell | `app/ui/` |
 | Interactive Instant Meshes implementation | `features/retopology/instant_meshes/` |
 | Local image generation UI, gallery, and Iris worker | `features/images/`, `integrations/iris3b/` |
-| UV algorithms and native xatlas bridge | `features/uv/engine/` |
+| UV algorithms and Blender adapter | [remi-uv](https://github.com/shaderko/remi-uv) and `features/uv/engine/` |
 | Bridge and inner-shell edit tools | `features/edit_tools/` |
 
 The repository root is the Blender extension boundary. Keep Python
@@ -122,11 +123,59 @@ then restarts Blender with the saved project and checks disable/re-enable.
 The test driver never registers the checkout. Screenshots and reports are kept
 under the output directory; the user's ordinary Blender profile is unchanged.
 
-The installed-extension regression executes real voxel remeshing, bundled
-MeshLab decimation, UV generation, and all-map baking with user site-packages
+The installed-extension regression executes native voxel remeshing, adaptive
+decimation, UV generation, and all-map baking with user site-packages
 disabled. Missing or damaged packaged dependencies are tested separately as an
 expected preflight failure before any scene changes.
 
+
+## Native remeshing and decimation
+
+Run `python3.13 scripts/release.py remesh` with CMake, Git, a C++17 compiler and
+pybind11. The module also builds with `make native`. Update `REMESH_REVISION`
+to change the pinned [remi-remesh](https://github.com/shaderko/remi-remesh)
+commit. Test the Blender adapter with `blender_target_decimation_regression.py`,
+`blender_shared_lod_regression.py` and `blender_board_lods_regression.py`.
+The standalone project maintains the CLI, geometry tests and benchmark.
+
+## Native UVs
+
+Use CPython 3.13, CMake and a C++17 compiler. Install `pybind11==3.0.1`,
+`cmeel-eigen==3.4.1` and NumPy in the build environment. Run
+`python3.13 scripts/release.py uv` to build the pinned [remi-uv](https://github.com/shaderko/remi-uv)
+revision. The same step runs during `make native`. Update `UV_REVISION` to
+adopt a different commit. The installed extension includes the compiled module
+and the revision record, with no build-time dependencies required by users.
+
+Run `tests/blender_uv_regression.py` and `tests/blender_uv_small_faces_regression.py`
+in background Blender. They exercise large curved meshes, protected edges,
+gap validation, existing UVs, repeatability and rollback.
+
+## Native mesh baking
+
+Run `python3.13 scripts/release.py bake` or `make native`. The build fetches
+`BAKE_REVISION` from [remi-bake](https://github.com/shaderko/remi-bake), builds
+the locked Rust dependencies, and checks that CPython 3.13 can import the module.
+Update the commit in `scripts/release.py` after pushing a tested library change.
+The add-on imports the compiled module locally and never downloads code at runtime.
+
+Run `tests/blender_native_bake_regression.py` and
+`tests/blender_board_mesh_bake_regression.py` in background Blender. Benchmark
+the four-map path with `blender -b --factory-startup --python-exit-code 1 -P scripts/benchmark_bake.py -- --samples 128`.
+The timer excludes startup, GLB export and thumbnail rendering.
+
+## Board Gaussian textures
+
+The [Rust baker](https://github.com/shaderko/remi-splat-texture) has its own
+repository. Build with Rust 1.88+, Git, CPython 3.13 and NumPy. Run
+`python3.13 scripts/release.py texture` to rebuild only the pinned extension.
+`make native` includes this step. Update `TEXTURE_REVISION` in
+`scripts/release.py` when adopting a new commit. Only the matching native
+module and revision ship with the Blender adapter.
+
+Run `tests/blender_texture_projection_regression.py` and
+`tests/blender_board_assets_regression.py` in background Blender. The installed
+smoke test also bakes a REMIGAUS archive with a clean Blender profile.
 
 ## Windows builds
 
@@ -138,7 +187,7 @@ the build machine; users install the finished extension ZIP in Blender.
 From the repository root in PowerShell:
 
 ```powershell
-py -3.13 -m pip install pybind11==2.13.6
+py -3.13 -m pip install pybind11==3.0.1 cmeel-eigen==3.4.1 numpy
 py -3.13 scripts/release.py native
 py -3.13 scripts/release.py check --blender "C:\Blender\blender.exe"
 ```

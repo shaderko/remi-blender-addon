@@ -8,6 +8,20 @@ them.
 The release includes the corresponding retained source code and license texts,
 including the source used to build the platform-specific native binaries.
 
+## Remi mesh texture baker
+
+The GPL-3.0-or-later [remi-bake](https://github.com/shaderko/remi-bake)
+Rust extension transfers mesh materials and surface detail to UV textures.
+The repository includes its source, dependency lockfile and license.
+The installed commit is recorded in `integrations/bake/_native/revision.txt`.
+
+## Remi Gaussian texture baker
+
+The Board bundles a GPL-3.0-or-later Python extension from
+[remi-splat-texture](https://github.com/shaderko/remi-splat-texture).
+The matching commit is recorded in `integrations/splat_texture/_native/revision.txt`.
+The source repository includes the Rust dependency lockfile and license.
+
 ## TripoSplat inference and local NCM flow transplant
 
 - Project: [VAST-AI-Research/TripoSplat](https://github.com/VAST-AI-Research/TripoSplat)
@@ -132,19 +146,23 @@ uses external numpy, scipy, Pillow, trimesh, and torch (not bundled).
 Remi distributes the matching unmodified platform wheel from PyPI. Blender installs it into the
 extension-managed Python environment; Remi does not download or install Python
 packages at runtime. The wheel includes the MeshLab filters and runtime
-libraries supplied by the upstream PyMeshLab release, including the decimation
-and Alpha Wrap filters used by Remi. Its license is retained inside the wheel.
+libraries supplied by the upstream PyMeshLab release. Remi uses it for Alpha
+Wrap repair. Its license is retained inside the wheel.
 
-## xatlas
+## Remi Remesh
 
-- Project: [jpcy/xatlas](https://github.com/jpcy/xatlas)
-- Revision: `f700c7790aaa030e794b52ba7791a05c085faf0c`
-- License: MIT
-- License text: `features/uv/engine/native/vendor/xatlas/LICENSE`
+The GPL-3.0-or-later [remi-remesh library](https://github.com/shaderko/remi-remesh)
+provides the default voxel remesher, adaptive decimation and LOD generation.
+The build records its commit in `integrations/remesh/_native/revision.txt`.
+The pybind11 license is included in `licenses/REMI-UV-PYBIND11.txt`.
 
-Remi vendors the upstream `xatlas.cpp` and `xatlas.h` files documented for
-direct integration. The Blender-loop conversion, candidate scoring, and
-pybind11 bridge are Remi code outside the vendored directory.
+## Remi UV
+
+The GPL-3.0-or-later [remi-uv library](https://github.com/shaderko/remi-uv)
+provides the UV engine. The exact commit is recorded in
+`features/uv/engine/_native/revision.txt`. It builds with Eigen 3.4.1
+using EIGEN_MPL2_ONLY and pybind11. The corresponding license texts are in
+`licenses/REMI-UV-MPL-2.0.txt` and `licenses/REMI-UV-PYBIND11.txt`.
 
 ## Instant Meshes core
 

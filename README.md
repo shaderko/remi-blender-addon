@@ -55,13 +55,13 @@ The Blender add-on remains free and open source for local work and manual tools.
 | Process a model end to end | Preset-driven **Run Full Flow** |
 | Recover without scene duplicates | Single-mesh sessions with **Back**, **Redo**, and **Start** |
 | Close holes, cracks, or fragmented surfaces | Manual patches, Boundary, Hybrid, Alpha-Guided, or Closing Volume repair |
-| Rebuild a surface | Voxel Remesh or Closing Volume |
-| Reduce triangles | Multi-pass MeshLab decimation |
+| Rebuild a surface | Remi Voxel, Blender SDF or Closing Volume |
+| Reduce geometry | [Adaptive Decimation](https://github.com/shaderko/remi-remesh) with a vertex or triangle budget |
 | Create guided quads | Native Interactive Instant Meshes |
 | Run automatic quad retopology | Optional AutoRemesher integration |
-| Build production UVs | Validated charting, repair, and xatlas packing |
+| Build production UVs | Native seam grouping, flattening, packing and validation |
 | Transfer source appearance | Albedo, roughness, normal, and AO baking |
-| Project splats from the current view | **Texture** workspace: lasso area, hideable view layers with rendered Gaussian normals, optional 3D base |
+| Texture a mesh from Gaussians | **Remi Board → Texture Mesh** with the bundled Rust baker |
 | Separate fused parts or doubled shells | Edit Mode selection tools |
 
 ## Install
@@ -125,8 +125,8 @@ for this beta.
    and click **Open Remi Board**. You can also use **Remi Board** in the viewport
    header, **View → Open Remi Board**, or press `F3` and search **Open Remi Board**.
 
-The package includes MeshLab, Alpha Wrap, native Instant Meshes, and the UV
-backend. Do not unzip it or install a second copy in Blender's legacy
+The package includes Remi Voxel, Adaptive Decimation, MeshLab Alpha Wrap,
+native Instant Meshes, and the UV backend. Do not unzip it or install a second copy in Blender's legacy
 `scripts/addons` directory. **No `.bat`, Python launch script, or development
 checkout is needed.** Start Blender normally after installing. Enabling Remi
 does not open a board, change your workspace, or start a job automatically.
@@ -145,8 +145,8 @@ continue while the board is hidden. Hover the board and press **Ctrl+Space**
 to maximize or restore it. Double-click an image to inspect it in place, then
 press **Esc** to return.
 
-The Remi sidebar has the **Open Remi Board** launcher and the optional
-**Optimize** / **Texture** tools; the old Generate tab is removed.
+The Remi sidebar holds **Open Remi Board** and the **Optimize** tools.
+Gaussian texturing runs on the Board.
 Mesh-edit **Apply to Card** / **Back to Board** controls stay in
 the viewport header, not the sidebar. Native Undo/Redo reattaches the existing
 board host and input handler without resetting cards or queued jobs. The header
@@ -161,6 +161,13 @@ card, with a native `.blend` mesh snapshot and portable GLB; the source objects
 and their modifier stacks are not modified. Mesh flows reuse Remi's automatic
 presets in an isolated local Blender worker and produce a portable GLB.
 Interactive drawing/retopology tools still use their native 3D workspace.
+
+In **Object Mode**, drag a single ready card into the 3D Viewport. An orange
+box shows the model's actual size and placement on a surface or the ground grid.
+Scroll over the viewport to rotate the model and box around the vertical axis
+by **15°** per step. Hold **Shift** while scrolling for **1°** adjustments.
+Release to place a new copy. The card stays on the board. Image cards become
+view-facing reference images. **Esc** or right-click cancels the drop.
 
 The **fixed left toolbar** has no panel background. From top to bottom:
 **Generate 3D**, **Create Mesh**, **Run Remi Flow**, **Texture Mesh**,
@@ -204,7 +211,9 @@ at approximately 50/25/12.5% of its triangles.
   resized variants, rebakes, new atlases, GLBs or ZIPs are generated. Texture
   resolution stays unchanged; texture mip selection/streaming belongs to the
   engine, separately from mesh LOD selection.
-- Blender's native collapse reducer preserves every UV channel. Vertices along
+- [remi-remesh](https://github.com/shaderko/remi-remesh) builds all levels in
+  one pass per mesh. It shares **Detail Weight** and **Camera Weight** with
+  adaptive decimation and preserves every UV channel. Vertices along
   UV seams (in every channel), material seams, sharp edges and open boundaries
   are pinned. Mirrored, overlapping, repeating and UDIM UVs are not repacked.
 - Source meshes, shader graphs, image pixels/paths and packed-image states are
@@ -217,7 +226,7 @@ at approximately 50/25/12.5% of its triangles.
   tangent-space normal map is intentional and can produce some shading change
   at aggressive geometry reductions.
 
-For an active scene mesh, use **Remesh → LODs · Original Textures** or search
+For an active scene mesh, use **Remesh → Adaptive LODs · Original Textures** or search
 **Create LODs · Original Textures** with F3. It has the same scene-only behavior.
 Export, if needed later, is a separate action under your control.
 
@@ -278,15 +287,25 @@ Release to queue the local texture bake immediately, using the current Texture
 settings. A new **Textured Mesh** card shows travelling colored splats, a
 scanning mesh preview, an orbital loader, and real worker status. A short
 completion burst plays only when the bake succeeds. Albedo and normals are
-embedded together in the GLB; missing UVs are created automatically.
+embedded together in the GLB. The editable mesh keeps its topology and packed maps.
 
-Dropping a **Mesh onto another Mesh** runs a selected-to-active bake of the
-source's Principled Base Color (albedo), roughness, tangent-space normal and
-ambient occlusion (AO) onto the target. All four maps are saved as PNGs, packed
-into the editable asset, and included in the portable GLB (which may channel-pack
-roughness and AO). The two meshes must overlap in world space; generated board
-cards normally share the same canonical space. The source and target cards are
-not modified.
+For a **Gaussian source**, the Board imports the bundled
+[remi-splat-texture](https://github.com/shaderko/remi-splat-texture)
+Rust module in its background Blender worker. The source and target need to
+align in 3D. No external Python setup or GPU is required. See
+[Gaussian texture settings and confidence](docs/texture_projection.md).
+
+Right-click a mesh card and choose **Bake Mesh Materials** to bake its own
+appearance to a new card. Drop a **Mesh onto another Mesh** to transfer
+appearance between meshes aligned in world space. Both operations use the
+[remi-bake](https://github.com/shaderko/remi-bake) Rust module included in
+the add-on. Matching geometry is sampled directly, even with a new UV layout.
+Other targets use bidirectional surface projection.
+
+Remi saves albedo, roughness, tangent-space normal and ambient occlusion (AO)
+as PNGs, packs them into the editable asset, and exports them in the GLB.
+Enable **Include Metallic** for the fifth map. The job's `report.json` records
+timings, texel coverage, nearest-point matches and misses.
 
 - The source returns to its original board position. Neither source card/file,
   the mesh's existing appearance link, nor your Blender working scene is changed.
@@ -305,8 +324,9 @@ Texture Source** to remove that optional link. **Add to Scene** remains separate
 
 **Board controls:** left-click a card to select it; left-drag to move the selected
 cards together. Left-drag empty space for box selection (**Shift** adds,
-**Ctrl** subtracts). **Middle-drag anywhere** pans the board without moving cards.
-Use the wheel to zoom and **Alt-left-drag** a 3D source or Mesh card to orbit its preview.
+**Ctrl** subtracts). **Slide two fingers** on a touchpad or **middle-drag** to pan,
+even over cards. **Pinch**, **Ctrl-scroll** on the touchpad, or use the mouse
+wheel to zoom around the pointer. **Alt-left-drag** a 3D source or Mesh card to orbit its preview.
 Press **F** to frame the board. Drop one or more image files directly onto the
 canvas to add them. Select a mesh or Gaussian object in the 3D Viewport and click
 **Add Selected Object** (or right-click the object → **Add Selected Object to
@@ -398,33 +418,6 @@ Blender 5.3 beta. Runtime paths
 and advanced controls live in the gear menu. Choose **Optimize** for the
 existing mesh workflow.
 
-### Experimental: project splats from the current view
-
-After **Create Mesh** and Remi cleanup, switch to **Texture**. Keep the low-poly
-mesh active and clear any drawn area, then **Bake Whole Mesh · Octree** to match
-and alpha-composite local Gaussian layers into color, normal, and confidence maps.
-Conservative source-depth estimates supply normal detail where reliable, with a
-clean-geometry fallback instead of density-shell normals. Check alignment and
-**Maximum Source Gap**; inspect unmatched regions in Confidence. This does not
-restore geometry or silhouette lost through extreme simplification.
-
-For view-specific layers, click
-**Draw Area** and drag a loop around the region you want on the model, then
-click **Project from View**. Remi renders the linked splats from that camera and
-projects that view only inside the drawn region, as a layer. Move the view and
-repeat; each projection is a separate layer that can be hidden, faded, or
-deleted.
-
-The projection is matched in screen space through the viewport camera, so the
-mesh and splat objects do not need matching origins. Each view layer can also
-include a normal map rendered from the same visible Gaussians. Projection runs
-in an external Python process; the Generate Python environment must provide
-`numpy`, `scipy`, and `Pillow`. **Project 3D** remains available for an
-unmasked full-surface base.
-
-See [texture projection](docs/texture_projection.md) for the view workflow,
-layers, settings, and limitations.
-
 ### Automatic: remesh to baked asset
 
 1. Select one mesh in **Object Mode**.
@@ -433,7 +426,7 @@ layers, settings, and limitations.
 4. Click **Run Full Flow**.
 
 ```text
-Voxel Remesh → MeshLab Decimation → UV Unwrap → Bake All Maps
+Remi Voxel → Adaptive Decimation → UV Unwrap → Bake All Maps
 ```
 
 Remi checks dependencies before changing the mesh. Success leaves one finished
@@ -451,17 +444,17 @@ manual session; use **Back**, **Finish**, or **Cancel Session** from there.
 
 | Problem | Start with | Key trade-off |
 |---|---|---|
-| General cleanup | **Voxel Remesh** | Fast; rebuilds the surface and may soften detail |
+| General cleanup | **Remi Voxel** | Rebuilds the surface and may soften detail |
 | Cracks and fragmented geometry | **Closing Volume** | More complete; slower and memory-heavy |
 | One visible hole | **Draw Around Hole** | Precise local repair; requires a short surface stroke |
 | Clear topology holes | **Boundary** | Preserves more geometry; does not bridge spatial gaps |
 | Holes plus narrow cracks | **Hybrid** | More aggressive than Boundary |
 | Difficult scan or AI fragments | **Alpha-Guided Patches** | Uses bundled MeshLab Alpha Wrap |
-| Fewer triangles | **MeshLab Decimation** | Included in Remi |
+| Fewer triangles | **Adaptive Decimation** | Keeps more geometry near detail or the camera |
 | Artist-guided quads | **Interactive Retopology** | Target count is approximate |
 | Automatic quads | **AutoRemesher** | Requires an external executable |
 | UVs only | **Generate UV** | Existing marked seams can be preserved |
-| Source textures on a new mesh | **Bake All Maps** | Uses Cycles and the original source checkpoint |
+| Source textures on a new mesh | **Bake All Maps** | Uses Remi Bake and the original source checkpoint |
 
 ## Session safety
 
@@ -485,8 +478,8 @@ has been reviewed.
 <details>
 <summary><strong>Full Flow and presets</strong></summary>
 
-The built-in flow uses a `0.01` voxel size, six `50%` decimation passes (about
-`1.56%` retained before topology limits), 2048 px textures, and a 4 px UV gap.
+The built-in flow uses a `0.01` voxel size, an adaptive triangle budget of
+`1.56%` (six compounded halves), 2048 px textures, and a 4 px UV gap.
 These are starting points, not universal settings.
 
 - Click the pencil beside a preset to load it into **Current Settings**.
@@ -509,17 +502,27 @@ flows may include Repair or external AutoRemesher when their dependencies exist.
 - **Alpha-Guided Patches:** uses bundled MeshLab Alpha Wrap as a guide for missing regions.
 - **Volume-Guided Patches:** borrows only gap-spanning faces from a fine closing-volume guide.
 - **Closing Volume:** closes spatial gaps, then fits the result toward source surfaces and creases.
-- **Voxel Remesh:** fast, general surface consolidation.
+- **Remi Voxel** rebuilds the surface in C++ without Geometry Nodes. Small parts
+  may merge or disappear below the voxel size. Skip this step on clean surfaces.
+- **Blender SDF** retains the original fillet, smoothing and hybrid closing controls.
 - **Surface Offset:** use `0` to follow the sampled surface, or `1` to expand it
   by one voxel and consolidate thin or open geometry.
 
 Lower voxel sizes retain more detail and consume more memory. Start coarse, then
 reduce the value only when the silhouette needs it.
 
-For decimation, set **Target Triangles** for an absolute target, or leave it at
-`0` to use the per-pass percentage. Absolute targets use measured triangle
-counts and multiple passes, reducing by at most 50% per pass; topology
-constraints can prevent reaching the target.
+Set **Target Vertices** for a single budget across all parts of one mesh.
+Leave it at zero to use **Target Triangles**. With both at zero, the budget
+is the triangle count multiplied by **Keep** raised to **Passes**. The native
+solver runs once. It stops short if a collapse would damage protected geometry.
+
+**Detail Weight** favors creases and curved areas. **Camera Weight** defaults
+to zero. Set it to `1` for inverse-square distance weighting from the scene
+camera in object space. **Keep Texture** preserves all UV maps and retains
+the original materials. Seams and material borders can limit reduction.
+
+The [standalone C++ and NumPy tools](https://github.com/shaderko/remi-remesh)
+run both stages without Blender or MeshLab.
 
 </details>
 
@@ -540,18 +543,33 @@ as review prompts: inspect holes, components, and shading before accepting.
 <details>
 <summary><strong>UV</strong></summary>
 
-Remi classifies the mesh, builds several chart candidates, repairs local invalid
-regions, packs with xatlas, and keeps the best valid result within its distortion
-and density limits.
+The Board, Generate UV, Remi Flow and Bake share the standalone
+[remi-uv](https://github.com/shaderko/remi-uv) C++ library. It groups
+connected faces, flattens curved patches in parallel, shortens jagged seams
+and packs the islands into one tile. Mesh topology stays intact.
 
-- Choose a profile and the texture size used to measure spacing.
-- **Gap** is edge-to-edge distance: `4 px` means four pixels across the gap.
-- **Preserve Marked Seams** keeps artist seams as chart boundaries.
-- The result reports chart count, 95th-percentile stretch, occupied area, overlaps, and gap.
-- A failed UV operation restores the previous UVs and seams.
+On thin meshes like a rug, Remi looks for broad faces and routes seams
+toward the rim. Tight folds and holes can still need small islands.
+For complex closed meshes, it estimates which surfaces are exposed, groups
+connected regions and favors cuts along recessed joins. Labels describe
+geometry and can miss details that appear only in the texture.
+Marked cuts and the Hard Surface and Lightmap profiles use the general
+solver.
 
-Validation establishes the measured checks; it does not guarantee optimal
-packing or a fixed occupancy percentage for every mesh.
+- Right-click **Texture Mesh** on the Board to configure UV generation.
+- **Profile** balances chart size against distortion. Choose **Organic** for
+  broader curved regions or **Hard Surface** for sharper boundaries.
+- **Gap** is the minimum edge-to-edge spacing between islands in texture pixels.
+- **Preserve Marked Seams** honors artist cuts. Material changes and explicitly
+  marked sharp edges always separate charts.
+- Existing validated maps are reused for baking. Choose **Generate UV** to
+  replace the active layout explicitly.
+- Remi checks the actual float32 coordinates for overlaps, local flips,
+  collapsed triangles, tile bounds and spacing before applying them.
+
+Dense folds and disconnected pieces may still form small islands. For a gap
+that cannot fit into one tile, increase the texture size or reduce the gap.
+A failed operation restores the previous UVs and seams.
 
 </details>
 
@@ -563,45 +581,14 @@ Remi bakes from the original source checkpoint onto the current result. Use
 
 - **Auto Unwrap** keeps a valid UV map and regenerates a missing or invalid one.
 - **Auto Cage & Ray** derives distances from the source-to-target gap.
-- **Half Scale** temporarily scales both bake meshes together, then restores them.
+- **AO Samples** defaults to 16. Increase to 128 for a finer visibility estimate.
+- Use Principled constants, vertex colors, direct UV images, packed RGB channels
+  and tangent-space normal maps. Each source mesh can use one UV layer and one
+  color attribute. Unsupported node graphs report an error.
+- Only the supplied sources occlude AO rays. Mesh baking leaves render settings alone.
 - **Recalc Normals** is off by default to preserve the UV-prepared target's normals.
 - Baked images are Blender data; pack or save them before closing the file.
 - Enable **Include Metallic** when the source uses a metallic factor or map.
-
-</details>
-
-<details>
-<summary><strong>Texture projection</strong></summary>
-
-The **Texture** workspace projects the linked splats onto the active mesh.
-Click **Draw Area** and drag a loop around the region that should receive the
-next projection. Then **Project from View** renders the splats from the current
-viewport camera and projects that view only inside the drawn region, as a layer.
-Add several views around the object, then hide, fade, or delete layers in the
-Layers panel. The material is rebuilt from the visible layers. With **Normal
-Map** enabled, Remi renders a second pass of the same Gaussians with their
-covariance normals and stores a tangent-space normal map on each view layer;
-normal layers composite over an existing or 3D-projected base normal.
-
-**Project 3D** is optional: it samples the Gaussian field at every UV texel for
-a full-surface base, tangent-space normal, and confidence map. It does not rely
-on a viewport camera. The drawn area applies to
-view layers, not the 3D bake.
-
-- View projection requires Blender 5.3+ native Gaussian rendering.
-- Projection runs in the external Python configured in the **Remi Board** gear and needs
-  `numpy`, `scipy`, and `Pillow`.
-- It runs after geometry cleanup. Re-project after Remesh, Retopology, or UV
-  changes; the splat remains the appearance source.
-- **Normal Map → Projected** uses the splat field; **Keep Baked** preserves a
-  normal map from **Bake → Normal** in Optimize.
-- The source splat is linked from **Create Mesh** and can be overridden with
-  **Splat Source**.
-- This is a projected appearance color, not a de-lit PBR albedo. Roughness and
-  metallic are not present in standard Gaussian splats.
-
-See [texture projection](docs/texture_projection.md) for the lasso, view, and
-layer workflow, settings, and limitations.
 
 </details>
 
@@ -621,7 +608,7 @@ Preview destructive selections before applying them.
 
 Automatic quad retopology requires the optional
 [AutoRemesher](https://github.com/huxingyi/autoremesher/releases) executable.
-MeshLab decimation and Alpha-Guided repair are included in Remi.
+Remi includes the native reducer and bundles PyMeshLab for Alpha-Guided repair.
 
 ## Limits
 
@@ -669,7 +656,7 @@ Restart open Blender windows after installing. The shell scripts and
 ## Credits and license
 
 Remi is free and open source under [GPL-3.0-or-later](LICENSE). See
-[Third-party notices](THIRD_PARTY_NOTICES.md) for Instant Meshes, xatlas, Eigen,
+[Third-party notices](THIRD_PARTY_NOTICES.md) for Instant Meshes, remi-uv, Eigen,
 TBB, and other bundled components.
 
 The image-to-3D path is **Built with DINOv3** (Meta), used under the

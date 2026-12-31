@@ -73,11 +73,15 @@ groups_before = set(bpy.data.node_groups)
 states = {image: (tuple(image.size), image.filepath, image.source, image.packed_file,
                   image.colorspace_settings.name) for image in (albedo, normal, roughness)}
 
-with mock.patch.object(baking, "bake_textures", side_effect=AssertionError("LOD baking is forbidden")), \
+with mock.patch.object(lods.engine(), "lods", wraps=lods.engine().lods) as native_lods, \
+     mock.patch.object(baking, "bake_textures", side_effect=AssertionError("LOD baking is forbidden")), \
      mock.patch.object(mesh_exchange, "export_obj_for_tool", side_effect=AssertionError("No OBJ export")), \
      mock.patch("zipfile.ZipFile", side_effect=AssertionError("No automatic ZIP export")), \
      mock.patch("pathlib.Path.mkdir", side_effect=AssertionError("No output folders")):
     result = lods.create_lods(source, levels=3, ratio=.5)
+    native_lods.assert_called_once()
+    assert native_lods.call_args.kwargs["targets"] == [1024, 512, 256]
+    assert native_lods.call_args.kwargs["uv"].shape == (2, 2048, 3, 2)
 
 assert result["sources"] == [source]
 assert len(result["objects"]) == 3
@@ -140,7 +144,15 @@ source.material_slots[1].link = "OBJECT"
 source.material_slots[1].material = materials[0]
 weights = source.vertex_groups.new(name="Artist weights")
 weights.add(list(range(len(source.data.vertices))), .75, "REPLACE")
+edge = next(e for e in source.data.edges if all(
+    abs(source.data.vertices[v].co.x) < .8 and abs(source.data.vertices[v].co.y) < .8 for v in e.vertices))
+edge.use_seam = True
+edge.use_edge_sharp = True
+source.data.update()
 overrides = lods.create_lods(source, levels=1)
+reduced = overrides["objects"][0]
+assert any(edge.use_seam and edge.use_edge_sharp for edge in reduced.data.edges)
+assert all(abs(reduced.vertex_groups[0].weight(v.index) - .75) < 1e-5 for v in reduced.data.vertices)
 assert list(overrides["objects"][0].data.materials) == [materials[0], materials[0], None]
 assert list(source.data.materials) == materials + [None]
 assert [group.name for group in overrides["objects"][0].vertex_groups] == ["Artist weights"]

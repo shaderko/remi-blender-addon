@@ -58,6 +58,44 @@ texture = None
 group = ""
 
 
+def check_motion(frame, pixels):
+    motion = canvas.motion
+    rect = (0, 0, 224, 224)
+
+    def field(stage, fill=0., **kw):
+        frame.clear(color=(0, 0, 0, 1))
+        motion.draw_field(rect, 1.8, stage, fill, **kw)
+        return pixels()[:224, :224, :3]
+
+    # A linked card starts at the end of its incoming curve.
+    seed = field(0, entry=0., port=(0., .5))
+    y, x = np.where(seed.max(axis=2) > .25)
+    assert len(x) and np.hypot(x, y-112).max() < 28
+    queued, starting = field(0), field(1)
+    assert np.abs(queued-starting).mean() > .002
+    surface = ((np.array([28, 28, 31])/255+.055)/1.055)**2.4
+    np.testing.assert_allclose(queued[0, 0], surface, atol=.0001)
+    wave = field(2, .6)
+    assert wave[:, :100].std() > 2*wave[:, 130:].std()
+    for direction in (-1, 1):
+        blue = field(2, .55, transfer=direction)
+        light = blue[:, :, 2]-blue[:, :, 0]
+        assert direction*(light[130:].mean()-light[:90].mean()) > .005
+    # Render the same texture through both entrances, and verify the last
+    # frame matches the static path exactly, including its alpha.
+    def reveal(amount, generated):
+        frame.clear(color=(0, 0, 0, 1))
+        canvas.draw_image(texture, *rect, entrance=amount, generated=generated)
+        return pixels()[:224, :224, :3]
+
+    center = reveal(.4, False)
+    np.testing.assert_allclose(reveal(0., True)[0, 0], surface, atol=.0001)
+    assert center[100:124, 100:124].mean() > .25 and center[:20, :20].max() < .01
+    growing = reveal(.45, True)
+    assert growing[:50].mean() > growing[-50:].mean()+.08
+    np.testing.assert_allclose(reveal(1., True), reveal(1., False))
+
+
 def gpu_checks():
     global texture
     texture = gpu.types.GPUTexture((128, 128), format="RGBA32F",
@@ -84,6 +122,7 @@ def gpu_checks():
                 gpu.state.blend_set("NONE")  # Native/BLF draws may leave this state.
             def pixels():
                 return np.array(frame.read_color(0, 0, 640, 480, 4, 0, "FLOAT"), dtype=np.float32).reshape(480, 640, 4)
+            check_motion(frame, pixels)
             tint = np.array(canvas.ACCENT[:3])
             expected = background*.9+tint*.1
             seed()
@@ -133,7 +172,12 @@ def host_underlay():
 
 def mouse(kind, value, point):
     region = canvas.window_region(canvas.board_area(canvas.BOARD))
-    window.event_simulate(type=kind, value=value, x=int(region.x+point[0]), y=int(region.y+point[1]))
+    scale = canvas.ui_scale()
+    window.event_simulate(type=kind, value=value, x=int(region.x+point[0]*scale), y=int(region.y+point[1]*scale))
+
+
+def marquee_end(board):
+    return min(750, board.region[0]-10), min(700, board.region[1]-10)
 
 
 def capture(name):
@@ -195,16 +239,18 @@ def advance():
         check_state_guard(board)
         mouse("MOUSEMOVE", "NOTHING", (130, 250))
         mouse("LEFTMOUSE", "PRESS", (130, 250))
-        mouse("MOUSEMOVE", "NOTHING", (750, 700))
+        mouse("MOUSEMOVE", "NOTHING", marquee_end(board))
     elif step == 3:
         assert board.box_drag is not None and board.selected == {"a", "b"}
         result = capture("marquee-no-atlas.png")
         region = canvas.window_region(canvas.board_area(board))
         # Blank selection space must be a uniform, faint tint, not a texture.
-        sampled = result[region.y+610:region.y+660, region.x+620:region.x+690, :3]
+        scale = canvas.ui_scale()
+        x, y = int(region.x+140*scale), int(region.y+270*scale)
+        sampled = result[y:y+40, x:x+40, :3]
         assert np.max(sampled[:, :, 0]) < .7, "Selection fill became opaque orange"
         assert np.quantile(sampled[:, :, 0], .9)-np.quantile(sampled[:, :, 0], .1) < .08, "Atlas leaked into marquee"
-        mouse("LEFTMOUSE", "RELEASE", (750, 700))
+        mouse("LEFTMOUSE", "RELEASE", marquee_end(board))
         area = canvas.board_area(board)
         area.spaces.active.show_region_ui = True
     elif step == 4:
@@ -218,7 +264,7 @@ def advance():
         region = canvas.window_region(canvas.board_area(board))
         # The otherwise transparent part below the native N-panel must not
         # expose the host Image Editor's atlas (or the preceding draw handler).
-        x = region.x+board.region[0]+70
+        x = region.x+canvas.board_view_size(canvas.board_area(board), region)[0]+70
         sampled = result[region.y+240:region.y+280, x:x+40, :3]
         assert np.max(np.ptp(sampled, axis=(0, 1))) < .035, "Native image leaked through the sidebar gutter"
         assert sampled.max() < .5, "Native image-editor atlas remained behind the board"

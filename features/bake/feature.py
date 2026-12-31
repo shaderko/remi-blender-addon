@@ -94,16 +94,12 @@ class BakeFeature(FeatureDefaults):
         layout.prop(settings, "bake_include_metallic")
         layout.prop(settings, "bake_auto_unwrap", text="Auto Unwrap")
         if settings.bake_auto_unwrap:
-            row = layout.row(align=True)
-            row.prop(settings, "bake_uv_method", text="UV Method")
-            if settings.bake_uv_method == "REMI":
-                row.prop(settings, "bake_uv_profile", text="Profile")
-                layout.prop(settings, "bake_uv_margin_px", text="Gap")
-            else:
-                layout.prop(settings, "bake_uv_island_margin", text="Margin")
+            layout.prop(settings, "bake_uv_profile", text="UV Profile")
+            layout.prop(settings, "bake_uv_margin_px", text="Gap")
+            layout.prop(settings, "bake_uv_preserve_seams", text="Preserve Marked Seams")
         row = layout.row(align=True)
         row.prop(settings, "bake_recalc_normals", text="Recalc Normals")
-        row.prop(settings, "bake_half_scale", text="Half Scale")
+        row.prop(settings, "bake_ao_samples")
         layout.prop(settings, "bake_auto_cage", text="Auto Cage && Ray")
         distances = layout.row(align=True)
         distances.enabled = not settings.bake_auto_cage
@@ -126,18 +122,14 @@ class BakeFeature(FeatureDefaults):
         context: FeatureExecutionContext,
     ) -> str:
         size = context.blender_context.scene.remi_settings.bake_texture_size
-        return (
-            f"{action.name} at {size}×{size}… "
-            "Blender stays busy while Cycles bakes."
-        )
+        return f"{action.name} at {size}×{size} with Remi Bake…"
 
     def preflight_automatic(self, action, context):
-        import bpy
-        if not bpy.app.build_options.cycles:
-            raise RuntimeError("Texture baking requires Blender with Cycles support")
+        from ...integrations.bake import engine
+        engine()
 
     def draw_automatic_settings(self, layout, context, action):
-        for name in ("bake_texture_size", "bake_include_metallic", "bake_auto_cage", "bake_cage_extrusion", "bake_max_ray_distance", "bake_recalc_normals", "bake_half_scale"):
+        for name in ("bake_texture_size", "bake_include_metallic", "bake_auto_cage", "bake_cage_extrusion", "bake_max_ray_distance", "bake_recalc_normals", "bake_ao_samples"):
             layout.prop(context.scene.remi_settings, name)
 
     def execute(

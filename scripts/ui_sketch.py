@@ -365,7 +365,6 @@ def workspace_tabs(layout, context):
     live = MODE == "LIVE"
     for identifier, label in (
         ("OPTIMIZE", "Optimize"),
-        ("TEXTURE", "Texture"),
     ):
         selected = (
             remi().app.ui.workspace.active_workspace(context) == identifier

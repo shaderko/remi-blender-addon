@@ -15,12 +15,21 @@ generations/
 !.env.example
 wheels/*.whl
 features/retopology/instant_meshes/native/build/
-features/uv/engine/native/build/
 features/retopology/instant_meshes/native/dist/
 features/retopology/instant_meshes/native/*.egg-info/
 features/retopology/instant_meshes/_native/*.pyd
 features/uv/engine/_native/*.pyd
 features/retopology/instant_meshes/_native/*-linux-gnu.so
-features/uv/engine/_native/*-linux-gnu.so
+features/uv/engine/_native/*.so
+features/uv/engine/_native/revision.txt
 
 integrations/splat_mesh/bin/
+integrations/splat_texture/_native/*.so
+integrations/splat_texture/_native/*.pyd
+integrations/splat_texture/_native/revision.txt
+integrations/remesh/_native/*.so
+integrations/remesh/_native/*.pyd
+integrations/remesh/_native/revision.txt
+integrations/bake/_native/*.so
+integrations/bake/_native/*.pyd
+integrations/bake/_native/revision.txt

@@ -5,7 +5,6 @@ from bpy.props import (
     EnumProperty,
     FloatProperty,
     IntProperty,
-    StringProperty,
 )
 
 from .engine.settings import PROFILE_ITEMS
@@ -14,11 +13,12 @@ from .engine.settings import PROFILE_ITEMS
 SCENE_SETTINGS = {
     "bake_uv_method": EnumProperty(
             name="UV Method",
-            description="Method for generating UVs on the remeshed mesh",
+            description="Compatibility with saved presets",
+            options={"HIDDEN"},
             items=[
                 ("REMI", "Remi UV", "Analyzed, seam-aware, distortion-validated automatic UVs"),
-                ("SMART", "Smart Project", "Angle-based automatic UV unwrapping"),
-                ("LIGHTMAP", "Lightmap Pack", "Dense packing optimal for baking, no seams"),
+                ("SMART", "Legacy Smart", "Uses the native balanced profile"),
+                ("LIGHTMAP", "Legacy Lightmap", "Uses the native lightmap profile"),
             ],
             default="REMI",
         ),
@@ -43,6 +43,7 @@ SCENE_SETTINGS = {
         ),
     "bake_uv_island_margin": FloatProperty(
             name="UV Island Margin",
+            options={"HIDDEN"},
             description="Legacy Smart Project/Lightmap margin as a fraction of the image",
             default=0.01,
             min=0.0,

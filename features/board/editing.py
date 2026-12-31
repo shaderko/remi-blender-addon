@@ -20,6 +20,7 @@ from ...blender import gaussian_splats
 EDIT_ASSET = "remi_board_edit_asset"
 EDIT_OWNER = "remi_board_edit_owner"
 EDIT_BASE = "remi_board_edit_base"
+EDIT_SCOPE = "remi_board_edit_scope"
 EDIT_WORKSPACE = "remi_board_mesh_editor"
 _request = None
 
@@ -34,11 +35,18 @@ def editing_scene(context):
     return scene if scene.get(EDIT_ASSET) and source_scene(scene) != scene else None
 
 
-def catalog_for(context):
+def catalog_for(context, *, editing=False):
     owner = source_scene(context.scene)
     board = canvas.BOARD
     if board is not None and board.scene == owner:
+        if editing and not canvas.board_ready(context):
+            raise ValueError("Wait for the selected project to finish loading")
         return board.catalog
+    if editing and owner.get("remi_cloud_board_scope"):
+        from ..cloud import board_sync
+        value = board_sync.current(context)
+        if not value or board_sync.scope(value) != owner.get(board_sync.SCOPE_KEY):
+            raise ValueError("Return to the original project before editing this card")
     with context.temp_override(scene=owner):
         saved = json.loads(owner.get(SCENE_ASSETS_KEY, "{}"))
         if saved.get("gallery") != canvas.layout_key(context):
@@ -70,10 +78,11 @@ def import_working_mesh(context, path):
     before = SessionObjectStore.dependency_snapshot()
     try:
         path = Path(path)
+        is_gltf = path.suffix.lower() in {".glb", ".gltf"}
         if path.suffix.lower() == ".ply":
             from ...blender.reconstructed_mesh import import_reconstructed_mesh
             import_reconstructed_mesh(context, path)
-        elif path.suffix.lower() in {".glb", ".gltf"}:
+        elif is_gltf:
             bpy.ops.import_scene.gltf(filepath=str(path))
         elif path.suffix.lower() == ".blend":
             from . import native_assets
@@ -83,8 +92,13 @@ def import_working_mesh(context, path):
         meshes = [obj for obj in context.scene.objects if obj not in before["objects"] and obj.type == "MESH"]
         if not meshes:
             raise ValueError("The asset contains no mesh")
+        if is_gltf:
+            from ...blender.mesh_objects import weld_flow_mesh
+            context.view_layer.update()
         for obj in meshes:
             obj.pop(OBJECT_ASSET_KEY, None)
+            if is_gltf:
+                weld_flow_mesh(obj, context.scene)
         context.view_layer.objects.active = meshes[0]
         return meshes
     except Exception:
@@ -98,12 +112,13 @@ def open_edit_scene(context, identifier):
     if context.mode != "OBJECT" or busy_elsewhere(context):
         raise ValueError("Finish the active tool and switch to Object Mode first")
     owner = source_scene(context.scene)
-    catalog = catalog_for(context)
+    catalog = catalog_for(context, editing=True)
     asset = catalog.assets.get(identifier)
     if asset is None or asset.kind not in {"MESH", "SPLAT"} or asset.state != "READY" or asset.hidden:
         raise ValueError("Choose a completed mesh or Gaussian card")
     scene = next((item for item in bpy.data.scenes
-                  if item.get(EDIT_OWNER) == owner and item.get(EDIT_ASSET) == identifier), None)
+                  if item.get(EDIT_OWNER) == owner and item.get(EDIT_ASSET) == identifier
+                  and item.get(EDIT_SCOPE, "") == owner.get("remi_cloud_board_scope", "")), None)
     if scene is not None:
         context.window.scene = scene
         return scene
@@ -116,6 +131,7 @@ def open_edit_scene(context, identifier):
     scene = bpy.data.scenes.new("Edit · " + (asset.label or asset.title or "Mesh"))
     scene.use_fake_user = True
     scene[EDIT_OWNER], scene[EDIT_ASSET], scene[EDIT_BASE] = owner, identifier, asset.artifact
+    scene[EDIT_SCOPE] = owner.get("remi_cloud_board_scope", "")
     previous = context.window.scene
     try:
         context.window.scene = scene
@@ -174,7 +190,9 @@ def apply_to_card(context):
         bpy.ops.object.mode_set(mode="OBJECT")
     scene = context.scene
     owner = source_scene(scene)
-    catalog = catalog_for(context)
+    if scene.get(EDIT_SCOPE, "") != owner.get("remi_cloud_board_scope", ""):
+        raise ValueError("Return to the original project before applying this edit")
+    catalog = catalog_for(context, editing=True)
     asset = catalog.assets.get(scene[EDIT_ASSET])
     if asset is None or asset.hidden or asset.state != "READY":
         raise ValueError("The card is no longer available")
@@ -259,7 +277,7 @@ def apply_to_card(context):
 
 def _schedule(context, phase, owner, identifier=""):
     global _request
-    _request = (context.window.as_pointer(), phase, owner.name, identifier)
+    _request = (context.window.as_pointer(), phase, owner.name, identifier, owner.get("remi_cloud_board_scope", ""))
     if not bpy.app.timers.is_registered(_resume):
         bpy.app.timers.register(_resume, first_interval=0.1)
 
@@ -269,10 +287,10 @@ def _resume():
     request, _request = _request, None
     if request is None:
         return None
-    window_id, phase, owner_name, identifier = request
+    window_id, phase, owner_name, identifier, scope = request
     owner = bpy.data.scenes.get(owner_name)
     window = next((item for item in bpy.context.window_manager.windows if item.as_pointer() == window_id), None)
-    if window is None or owner is None:
+    if window is None or owner is None or owner.get("remi_cloud_board_scope", "") != scope:
         return None
     try:
         with bpy.context.temp_override(window=window):
@@ -284,14 +302,14 @@ def _resume():
                 editor = next((item for item in bpy.data.workspaces if item.get(EDIT_WORKSPACE)), None)
                 if editor is not None:
                     window.workspace = editor
-                    _request = (window_id, "SHOW", owner_name, identifier)
+                    _request = (window_id, "SHOW", owner_name, identifier, scope)
                 else:
                     base = bpy.data.workspaces.get("Layout") or next((item for item in bpy.data.workspaces
                         if not item.get(workspace.WORKSPACE_KEY)), None)
                     if base is None:
                         raise RuntimeError("A normal Blender workspace is needed for asset editing")
                     window.workspace = base
-                    _request = (window_id, "CREATE", owner_name, identifier)
+                    _request = (window_id, "CREATE", owner_name, identifier, scope)
             elif phase == "CREATE":
                 before = set(bpy.data.workspaces)
                 bpy.ops.workspace.duplicate()
@@ -300,11 +318,11 @@ def _resume():
                 editor[EDIT_WORKSPACE] = True
                 editor.pop(workspace.WORKSPACE_KEY, None)
                 window.workspace = editor
-                _request = (window_id, "SHOW", owner_name, identifier)
+                _request = (window_id, "SHOW", owner_name, identifier, scope)
             elif phase == "SHOW":
                 window.scene = owner
                 open_edit_scene(context, identifier)
-                _request = (window_id, "FRAME", owner_name, identifier)
+                _request = (window_id, "FRAME", owner_name, identifier, scope)
             else:
                 for area in window.screen.areas:
                     if area.type == "VIEW_3D":
@@ -337,7 +355,7 @@ class REMI_BOARD_OT_edit_mesh(Operator):
 
     def execute(self, context):
         try:
-            asset = catalog_for(context).assets.get(self.asset_id)
+            asset = catalog_for(context, editing=True).assets.get(self.asset_id)
             if asset is None or asset.kind not in {"MESH", "SPLAT"} or asset.state != "READY" or asset.hidden:
                 raise ValueError("Choose a completed mesh or Gaussian card")
             if context.mode != "OBJECT" or busy_elsewhere(context):

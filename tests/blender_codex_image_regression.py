@@ -53,7 +53,7 @@ try:
     settings.output=str(root/'images')
     with context.temp_override(area=context.screen.areas[0]):
         board=canvas.Board(context);canvas.BOARD=board;board.load(context,[])
-    scope='https://example.test/api/v1|synthetic-user|synthetic-project'
+    scope='https://example.test/api/v1|synthetic-user|default'
     scene['remi_cloud_board_scope']=scope
     layout=Layout();draw_create(layout,context)
     assert ('operator','remi.download_iris') not in layout.log
@@ -136,7 +136,7 @@ worker.main()
         assert not board.running
         # The exact existing sync adapter queues both files to this project,
         # with no separate generation request or scene modification.
-        value={'base_url':'https://example.test/api/v1','user_id':'synthetic-user','project_id':'synthetic-project','ready':True}
+        value={'base_url':'https://example.test/api/v1','user_id':'synthetic-user','project_id':'default','ready':True}
         sync=board_sync.BoardSync(board);sync.scope=scope;commands=[]
         def command(_context,action,**payload):
             commands.append((action,payload));return 'receipt-'+str(len(commands))
@@ -144,7 +144,9 @@ worker.main()
         uploads=[p for a,p in commands if a=='asset'];assert len(uploads)==2
         assert all(Path(p['path']).read_bytes()==PNG for p in uploads)
         assert all('Authorization' not in json.dumps(p) for _,p in commands)
-        assert len([a for a,_ in commands if a=='positions'])==2
+        moves=[payload for action,payload in commands if action=='positions']
+        assert len(moves)==1 and set(moves[0]["cards"])=={payload["card_id"] for payload in uploads}
+        assert set(moves[0]["local_ids"].values())=={card.id for card in cards}
         wm=context.window_manager;wm.remi_image.busy=True
         assert projects.busy(context)
         with patch.object(sync,'switch',wraps=sync.switch):
@@ -179,13 +181,23 @@ worker.main()
     board.queue=[];board.pending=[];board.running=""
     context.window_manager.remi_image.busy=True
     board.composer='Combine image 1 and image 2'
-    assert canvas.submit_current(context)
+    assert not canvas.submit_current(context), 'A Cloud board without a matching worker accepted an edit'
+    # Bind the synthetic worker, catalog and selector to the same project.
+    board.cloud_sync=sync
+    sync.project_id=value['project_id']
+    wm.remi_cloud.base_url=value['base_url']
+    def submit():
+        with patch.object(board_sync.runtime,'workspace_status',return_value=value), \
+             patch.object(board_sync.runtime,'status',return_value={**value,'signed_in':True}), \
+             patch.object(sync,'command',side_effect=command):
+            return canvas.submit_current(context)
+    assert submit()
     queued=board.queue[0]
     expected=[asset.id for asset in context_images.selected_images(board)]
     assert [item['id'] for item in queued['references']]==expected and len(expected)==2
     board.selected.clear()
     board.composer='A separate text-only image'
-    assert canvas.submit_current(context)
+    assert submit()
     assert board.queue[1]['references']==[]
     context.window_manager.remi_image.busy=False
     started=[]
@@ -228,7 +240,7 @@ worker.main()
     original=sources[0].artifact;sources[0].artifact=str(root/'missing.png')
     try:
         board.composer='Must stay in composer'
-        assert not canvas.submit_current(context)
+        assert not submit()
         assert board.composer=='Must stay in composer'
         assert 'unavailable' in context.window_manager.remi_image.status
     finally:sources[0].artifact=original

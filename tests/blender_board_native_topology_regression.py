@@ -86,11 +86,19 @@ try:
         assert geometry(source.data) == expected
         assert not image.packed_file, "Snapshot packing changed the live paint image"
 
-        # Reproduce the reported failure, then prove exact native connectivity.
+        # A stock GLB import splits vertices at attribute seams.
+        before_import = set(bpy.data.objects)
+        assert bpy.ops.import_scene.gltf(filepath=str(portable)) == {"FINISHED"}
+        raw, = [obj for obj in set(bpy.data.objects) - before_import if obj.type == "MESH"]
+        assert len(raw.data.vertices) > 8, "Fixture did not reproduce attribute-split vertices"
+        bpy.data.objects.remove(raw, do_unlink=True)
+
+        # Remi restores shared edges in GLB. The native asset also keeps the quads.
         triangles = editing.import_working_mesh(bpy.context, portable)
         assert len(triangles) == 1
         assert len(triangles[0].data.polygons) == 12
-        assert len(triangles[0].data.vertices) > 8, "Fixture did not reproduce attribute-split vertices"
+        assert len(triangles[0].data.vertices) == 8
+        assert len(triangles[0].data.edges) == 18
         restored = native_assets.read(bpy.context, snapshot)[0]
         assert geometry(restored.data) == expected
         assert restored.data != source.data and restored.data.materials[0] != source.data.materials[0]

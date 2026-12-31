@@ -1,15 +1,21 @@
 """Flat, centered board settings with direct editing of shared RNA values."""
 import math
+import time
 
 import bpy
 from bpy.props import BoolProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
 from .settings_sections import SECTIONS, choices, settings_items, settings_locked
+from .motion import ease
 from .ui_metrics import ui_scale
 
 
 active_window = None
+
+
+def overlay_scale(context, region):
+    return max(.35, min(.8*ui_scale(context), (region.width-24)/740, (region.height-24)/580))
 
 
 def close_window():
@@ -86,6 +92,7 @@ class REMI_BOARD_OT_settings(Operator):
         self.picking = False
         self.path_setting = None
         self.error = ""
+        self.opened_at = time.monotonic()
         self.handler = bpy.types.SpaceImageEditor.draw_handler_add(self.draw_overlay, (), "WINDOW", "POST_PIXEL")
         self.timer = self.manager.event_timer_add(.15, window=self.window)
         active_window = self
@@ -251,12 +258,16 @@ class REMI_BOARD_OT_settings(Operator):
                 self.activate(context, hit)
             elif self.editing is not None:
                 self.commit(context)
-        elif event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"}:
-            delta = -1 if event.type == "WHEELUPMOUSE" else 1
-            if self.dropdown is not None:
-                self.dropdown_scroll = max(0, min(max(0, len(choices(self.dropdown, context))-7), self.dropdown_scroll+delta))
+        elif event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN"}:
+            if event.type == "TRACKPADPAN":
+                delta = (event.mouse_y-event.mouse_prev_y) / overlay_scale(context, region)
             else:
-                self.scroll = max(0, min(self.max_scroll, self.scroll+delta*44))
+                delta = -44 if event.type == "WHEELUPMOUSE" else 44
+            if self.dropdown is not None:
+                limit = max(0, len(choices(self.dropdown, context))-7)
+                self.dropdown_scroll = max(0, min(limit, self.dropdown_scroll+delta/44))
+            else:
+                self.scroll = max(0, min(self.max_scroll, self.scroll+delta))
         elif self.editing is not None:
             self.edit_event(context, event)
         elif event.type == "ESC" and event.value == "PRESS":
@@ -270,18 +281,26 @@ class REMI_BOARD_OT_settings(Operator):
         if active_window is not self or bpy.context.area != self.area or self.picking:
             return
         import gpu
-        from .canvas import ACCENT, BG, DIM, TEXT, draw_rect, draw_text, text_width_pixels as text_width
+        from .canvas import BOARD, ACCENT, BG, DIM, TEXT, draw_rect, draw_text, text_width_pixels as text_width
         context = bpy.context
         region = context.region
-        s = min(.8*ui_scale(context), (region.width-24)/740, (region.height-24)/580)
-        s = max(.35, s)
+        opacity = 1.
+        if BOARD is not None and BOARD.motion.enabled:
+            opacity = ease((time.monotonic()-self.opened_at)/.140)
+            if opacity < 1:
+                BOARD.motion.fast = True
+        s = overlay_scale(context, region)
         width, height = 740*s, 580*s
         left, bottom = (region.width-width)/2, (region.height-height)/2
         self.actions = []
         locked = settings_locked(context)
 
-        def rect(x, y, w, h, color): draw_rect(left+x*s, bottom+y*s, w*s, h*s, color)
-        def text(value, x, y, size=13, color=TEXT): draw_text(value, left+x*s, bottom+y*s, size*s, color)
+        # Scale the paint only. Hit rectangles and text wrapping stay fixed.
+        paint = s*(.985+.015*opacity)
+        px, py = left+370*(s-paint), bottom+290*(s-paint)
+        def tint(color): return color if opacity == 1 else (*color[:3], color[3]*opacity)
+        def rect(x, y, w, h, color): draw_rect(px+x*paint, py+y*paint, w*paint, h*paint, tint(color))
+        def text(value, x, y, size=13, color=TEXT): draw_text(value, px+x*paint, py+y*paint, size*paint, tint(color))
         def fit(value, width, size=12, tail=False):
             value = str(value)
             if text_width(value, size*s) <= width*s: return value
@@ -291,7 +310,7 @@ class REMI_BOARD_OT_settings(Operator):
         def action(x, y, w, h, kind, target=None):
             self.actions.append(((left+x*s, bottom+y*s, w*s, h*s), (kind, target)))
 
-        draw_rect(0, 0, region.width, region.height, (.015,.018,.025,.65))
+        draw_rect(0, 0, region.width, region.height, (.015,.018,.025,.65*opacity))
         rect(0, 0, 740, 580, (.105,.105,.115,.98))
         title, description = SECTIONS[self.section]
         text("Settings", 28, 538, 18)
@@ -386,7 +405,8 @@ class REMI_BOARD_OT_settings(Operator):
         if dropdown_rect:
             dx, dy, dw = dropdown_rect
             options = choices(self.dropdown, context)
-            visible = options[self.dropdown_scroll:self.dropdown_scroll+7]
+            first = int(self.dropdown_scroll)
+            visible = options[first:first+7]
             top = min(475, max(100+len(visible)*32, dy))
             rect(dx, top-len(visible)*32, dw, len(visible)*32, (.21,.21,.23,1))
             for index, (identifier, label) in enumerate(visible):

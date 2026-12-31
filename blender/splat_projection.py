@@ -1,7 +1,6 @@
 """Blender adapters for splat-to-texture projection.
 
-The external worker never imports Blender. This module owns the mesh exchange,
-image import, material creation, and the persistent appearance-source link.
+The Board worker reads evaluated mesh buffers directly and imports baked images.
 """
 from __future__ import annotations
 
@@ -130,13 +129,12 @@ def ensure_texture_uv(obj, texture_size):
     return obj.data.uv_layers.active.name
 
 
-def export_mesh_archive(context, obj, path):
-    """Write per-corner world-space triangles, normals, and UVs for the worker."""
+def projection_mesh(context, obj):
+    """Snapshot Blender triangle corners before releasing the evaluated mesh."""
     if obj.type != "MESH":
         raise ValueError("Select a mesh object")
     if not obj.data.uv_layers:
         raise ValueError("The mesh has no UV map")
-    path = Path(path)
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = obj.evaluated_get(depsgraph)
     mesh = None
@@ -213,9 +211,7 @@ def export_mesh_archive(context, obj, path):
         if not np.isfinite(uvs).all():
             raise ValueError("Mesh exchange contains non-finite UVs")
 
-        np.savez(
-            path,
-            schema=np.array(1, dtype=np.int32),
+        return dict(
             positions=positions,
             normals=normals.astype(np.float32),
             tangents=tangents.astype(np.float32),
@@ -223,13 +219,18 @@ def export_mesh_archive(context, obj, path):
             vertex_indices=triangle_vertices.astype(np.int32),
             orientation_sign=np.array(-1.0 if np.linalg.det(linear) < 0 else 1.0, dtype=np.float32),
             uvs=uvs,
-            source_object=np.array(str(obj.name)),
-            triangle_count=np.array(triangle_count, dtype=np.int32),
         )
-        return path
     finally:
         if mesh is not None:
             evaluated.to_mesh_clear()
+
+
+def export_mesh_archive(context, obj, path):
+    """Keep the numeric exchange for offline tools."""
+    mesh = projection_mesh(context, obj)
+    np.savez(path, schema=np.array(1, dtype=np.int32), **mesh,
+             source_object=np.array(str(obj.name)), triangle_count=np.array(len(mesh["positions"]), dtype=np.int32))
+    return Path(path)
 
 
 def _load_image(name, path, colorspace, pack):

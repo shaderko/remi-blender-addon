@@ -20,7 +20,7 @@ class RemeshFeature(FeatureDefaults):
         next_feature="RETOPOLOGY",
         actions=(
             FeatureAction("REMESH", "Remesh", "Create a clean watertight surface", automatic=True),
-            FeatureAction("DECIMATE", "Decimate", "Reduce the mesh with MeshLab", automatic=True),
+            FeatureAction("DECIMATE", "Decimate", "Reduce geometry to one adaptive budget", automatic=True),
         ),
     )
 
@@ -42,7 +42,7 @@ class RemeshFeature(FeatureDefaults):
         layout.label(text="Remesh", icon="MOD_NORMALEDIT")
         layout.prop(settings, "remesh_backend", text="Method")
         layout.prop(settings, "voxel_size", text="Voxel Size")
-        if settings.remesh_backend == "VOXEL":
+        if settings.remesh_backend in {"VOXEL", "NATIVE"}:
             layout.prop(settings, "voxel_surface_offset")
         if settings.remesh_backend == "VOLUME":
             layout.label(text="Closes gaps and fits back to the surface", icon="INFO")
@@ -55,7 +55,7 @@ class RemeshFeature(FeatureDefaults):
                 row = layout.row(align=True)
                 row.prop(settings, "volume_feature_angle", text="Feature")
                 row.prop(settings, "volume_feature_reach", text="Reach")
-        else:
+        elif settings.remesh_backend == "VOXEL":
             row = layout.row(align=True)
             row.prop(settings, "use_sdf_fillet", text="Fillet")
             row.prop(settings, "use_sdf_smoothing", text="Smooth")
@@ -71,16 +71,11 @@ class RemeshFeature(FeatureDefaults):
 
         layout.separator()
         decimate = layout.box()
-        decimate.label(text="Optional · Reduce Faces", icon="MOD_DECIM")
-        row = decimate.row(align=True)
-        row.prop(settings, "decimation_passes", text="Passes")
-        row.prop(settings, "target_percentage", text="Keep")
-        row = decimate.row(align=True)
-        row.prop(settings, "decimation_preserve_detail", text="Preserve Detail")
-        row.prop(settings, "decimation_with_texture", text="Keep Texture")
-        session_command(decimate, "DECIMATE", "Run MeshLab Decimation", "MOD_DECIM")
+        decimate.label(text="Adaptive Decimation", icon="MOD_DECIM")
+        self.draw_reduction(decimate, settings)
+        session_command(decimate, "DECIMATE", "Decimate", "MOD_DECIM")
         lods = layout.box()
-        lods.label(text="LODs · Original Textures", icon="MOD_DECIM")
+        lods.label(text="Adaptive LODs · Original Textures", icon="MOD_DECIM")
         from .lods import draw_settings
         draw_settings(lods, settings)
         lods.operator("remi.create_lods", text="Create LODs from Active Mesh", icon="DUPLICATE")
@@ -122,19 +117,41 @@ class RemeshFeature(FeatureDefaults):
         return super().execute(action, context)
 
     def preflight_automatic(self, action, context):
+        settings = context.scene.remi_settings
+        if action.id == "DECIMATE" or settings.remesh_backend == "NATIVE":
+            from ...integrations.remesh import engine
+            engine()
         if action.id == "DECIMATE":
-            from ...integrations import meshlab
-            if not meshlab.ensure_pymeshlab():
-                raise RuntimeError(meshlab.pymeshlab_unavailable_message())
-        elif context.scene.remi_settings.use_hole_repair and context.scene.remi_settings.hole_repair_method == "ALPHA_WRAP":
+            if 0 < settings.decimation_target_vertices < 3:
+                raise RuntimeError("Target Vertices must be at least three")
+            if settings.decimation_distance_power and not context.scene.camera:
+                raise RuntimeError("Camera weighting needs an active scene camera")
+        elif settings.use_hole_repair and settings.hole_repair_method == "ALPHA_WRAP":
             from ...integrations import meshlab
             if not meshlab.ensure_pymeshlab():
                 raise RuntimeError(meshlab.pymeshlab_unavailable_message())
 
+    @staticmethod
+    def draw_reduction(layout, settings):
+        layout.prop(settings, "decimation_target_vertices")
+        if not settings.decimation_target_vertices:
+            layout.prop(settings, "decimation_target_faces")
+            if not settings.decimation_target_faces:
+                row = layout.row(align=True)
+                row.prop(settings, "decimation_passes", text="Passes")
+                row.prop(settings, "target_percentage", text="Keep")
+        layout.prop(settings, "decimation_preserve_detail")
+        if settings.decimation_preserve_detail:
+            layout.prop(settings, "decimation_detail")
+        layout.prop(settings, "decimation_distance_power")
+        layout.prop(settings, "decimation_with_texture")
+
     def draw_automatic_settings(self, layout, context, action):
         settings = context.scene.remi_settings
         if action.id == "DECIMATE":
-            names = ("decimation_target_faces", "decimation_passes", "target_percentage", "decimation_preserve_detail", "decimation_with_texture")
+            return self.draw_reduction(layout, settings)
+        if settings.remesh_backend == "NATIVE":
+            names = ("remesh_backend", "voxel_size", "voxel_surface_offset")
         else:
             names = ("remesh_backend", "voxel_size", "voxel_surface_offset", "use_sdf_fillet", "fillet_radius", "use_sdf_smoothing", "smoothing_iterations")
             if settings.remesh_backend == "VOLUME":

@@ -17,7 +17,7 @@ help:
 	@echo "make build   Package and validate the host-platform ZIP in dist/"
 	@echo "make build-install  Find Blender, build, install, and enable Remi"
 	@echo "make test    Run regressions, build, and test a temporary installation"
-	@echo "make native  Rebuild native modules with CPython 3.13 and CMake"
+	@echo "make native  Rebuild native modules with CPython 3.13, CMake and Cargo"
 	@echo "Overrides: BLENDER, PYTHON, NATIVE_PYTHON, OUT_DIR"
 
 build:

@@ -46,6 +46,7 @@ class Remi_BakeOperatorMixin:
             cage_extrusion=s.bake_cage_extrusion,
             max_ray_distance=s.bake_max_ray_distance,
             auto_cage=s.bake_auto_cage,
+            ao_samples=s.bake_ao_samples,
             passes=passes,
         )
         if result["success"]:

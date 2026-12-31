@@ -25,7 +25,7 @@ def preset_items(_owner, _context):
     # Blender keeps references to enum strings. Retain them until the list changes.
     global _enum_items
     entries = [
-        ("DEFAULT", "Default · Remesh to Bake", "Voxel remesh, MeshLab decimation, UV unwrap, and all texture maps"),
+        ("DEFAULT", "Default · Remesh to Bake", "Remi voxel remesh, adaptive decimation, UV unwrap, and all texture maps"),
         ("RECONSTRUCTED", "Reconstructed · Decimate", "Preserve reconstructed surfaces: reduce triangles without an initial voxel remesh"),
         ("CURRENT", "Current Settings", "Run the enabled stages with the displayed scene settings"),
     ]
@@ -80,6 +80,17 @@ def initialize_steps(flow, enabled=DEFAULT_ACTIONS):
         step.enabled = action.id in enabled
 
 
+def stage_label(action_id, backend):
+    """Use the same engine names on the Board and in the sidebar."""
+    if action_id == "REMESH":
+        return {"NATIVE": "Remi Voxel", "VOXEL": "Blender SDF", "VOLUME": "Closing Volume"}[backend]
+    if action_id == "DECIMATE":
+        return "Adaptive Decimation"
+    if action_id == "UV":
+        return "UV Unwrap"
+    return get_application().features.require_action(action_id).action.name
+
+
 def current_document(context, name="Current Settings"):
     flow = context.scene.remi_flow
     actions = [step.action_id for step in flow.steps if step.enabled] if flow.steps else list(DEFAULT_ACTIONS)
@@ -92,13 +103,13 @@ def selected_document(context):
         document = current_document(context)
     elif identifier == "DEFAULT":
         values = capture_settings(context.scene.remi_settings, defaults=True)
-        values.update(remesh_backend="VOXEL", use_hole_repair=False,
+        values.update(remesh_backend="NATIVE", use_hole_repair=False,
                       decimation_with_texture=False, bake_uv_method="REMI")
         document = {"version": 1, "name": "Default · Remesh to Bake", "actions": list(DEFAULT_ACTIONS), "settings": values}
     elif identifier == "RECONSTRUCTED":
         values = capture_settings(context.scene.remi_settings, defaults=True)
         values.update(
-            remesh_backend="VOXEL",
+            remesh_backend="NATIVE",
             use_hole_repair=False,
             decimation_target_faces=120000,
             decimation_passes=3,
